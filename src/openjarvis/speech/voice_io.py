@@ -21,7 +21,6 @@ _PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
 # Closing the output can drop what is still in the driver's buffer, so speech is
 # followed by silence that may get lost instead of the last syllable.
 _PLAYBACK_TAIL_SECONDS = 0.4
-_MIN_SPEECH_CHUNKS = 3  # ~0.2 s; anything shorter is a click or a bump
 _QUIET_SHARE = 0.12  # of the loudest moment; softer sound does not count as speech
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
@@ -140,11 +139,6 @@ class Microphone:
         count = int(seconds * _SAMPLE_RATE / _CHUNK)
         chunks = [self._next_chunk() for _ in range(count)]
         return _frames_to_wav(chunks, _SAMPLE_RATE), [_rms(c) for c in chunks]
-
-    def speech_pending(self) -> bool:
-        """Whether audio that was not used yet contains speech."""
-        loud = sum(_rms(c) > self._threshold for c in list(self._chunks.queue))
-        return loud >= _MIN_SPEECH_CHUNKS
 
     def utterance(
         self,

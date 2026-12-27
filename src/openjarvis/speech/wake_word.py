@@ -12,13 +12,18 @@ from typing import Callable, Optional
 
 from openjarvis.speech.voice_io import Microphone, play_chime
 
-# How Whisper writes a spoken "hey", depending on the language it detects.
+# How Whisper writes the spoken word, depending on the language it detects.
 _SPELLINGS = {
     "hey": ("hey", "hei", "헤이", "해이", "ヘイ", "へい", "嘿"),
+    "computer": (
+        *("computer", "컴퓨터", "컴퓨더", "컴퓨타"),
+        *("コンピューター", "コンピュータ", "电脑", "電腦"),
+    ),
 }
 _WAKE_SILENCE_SECONDS = 0.6
 # A clip this short (pre-roll and trailing silence included) may be a lone word.
 _LONE_WORD_WAV_BYTES = 3 * 32000
+_ROOM_FOR_MORE_WAV_BYTES = 2 * 32000
 _REQUEST_SILENCE_SECONDS = 0.9
 # The longer trailing silence of a request leaves the same room for one word.
 _REPEATED_WAKE_WAV_BYTES = int(2.0 * 32000)
@@ -41,6 +46,7 @@ def wait_for_request(
     awake: bool = False,
     on_wake: Callable[[], None] = lambda: None,
     acknowledge: Optional[Callable[[], None]] = None,
+    on_request: Callable[[], None] = lambda: None,
     ask_again: Optional[Callable[[], None]] = None,
     report: Callable[[str], None] = lambda message: None,
 ) -> str:
@@ -49,7 +55,8 @@ def wait_for_request(
     *transcribe* takes WAV audio and whether to expect just the wake word. A plain
     transcription of a single short word is often wrong.
 
-    *acknowledge* tells the user to speak; a tone by default.
+    *acknowledge* tells the user to speak; a tone by default. *on_request* is
+    called when the request came in the same breath as the wake word.
 
     *ask_again* tells the user that the request was not understood; it is then
     listened for once more. *report* gets progress messages for a log.
@@ -66,21 +73,23 @@ def wait_for_request(
                 assert heard is not None  # only a start_timeout returns None
                 maybe_lone = len(heard) <= _LONE_WORD_WAV_BYTES
                 request = match_wake_word(transcribe(heard, maybe_lone), wake_word)
-                if request and maybe_lone:
-                    # Right about the wake word, not about the words after it.
+                has_more = maybe_lone and len(heard) > _ROOM_FOR_MORE_WAV_BYTES
+                if (request and maybe_lone) or (request is None and has_more):
+                    # The hint is right about a lone word, not about what follows
+                    # it, and misses the word before a request in Korean.
                     text = transcribe(heard, False)
-                    request = match_wake_word(text, wake_word) or ""
+                    plain = match_wake_word(text, wake_word)
+                    request = plain or ("" if request else plain)
                 if request is None:
                     continue
                 if request:
+                    on_request()
                     return request
             awake = False
             on_wake()
-            # Someone who kept talking while the wake word was transcribed must
-            # not lose words to the answer.
-            if not mic.speech_pending():
-                (ask_again if missed and ask_again else acknowledge or play_chime)()
-                mic.clear()
+            # Always, even over other sound: silence looks like not being heard.
+            (ask_again if missed and ask_again else acknowledge or play_chime)()
+            mic.clear()  # including the answer itself
             heard = mic.utterance(
                 silence_seconds=_REQUEST_SILENCE_SECONDS,
                 start_timeout=_REQUEST_START_SECONDS,

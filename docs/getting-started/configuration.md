@@ -1187,7 +1187,8 @@ each sentence. Add the voices you need in **Settings > Time & language > Speech 
 Manage voices**. `voice_id` is optional: part of a voice name such as `Zira`.
 
 `voice_speed` sets the pace: `1.0` is normal, `1.3` is 30% faster. On Windows,
-press ++tab++ while a reply is spoken to cut it off and talk right away.
+press ++space++ while a reply is spoken to cut it off and talk right away. Other
+programs do not get the space bar during that time.
 
 For speech input in several languages, list them in `[speech]` with the one you
 use most first, and prefer the `small` model over `base`:
@@ -1204,8 +1205,10 @@ Lists work with Faster-Whisper only.
 ### Hands-free wake word
 
 `jarvis listen start` keeps listening in the background after the terminal is
-closed. Say `hey`, wait for the tone, and speak, or say it in one go: "hey, what
-time is it". Change the word with `--wake-word`. Use `jarvis listen status` and
+closed. Say `computer`, wait for the tone, and speak, or say it in one go:
+"computer, what time is it". It replies in the language you used. As long as the
+terminal is open, it shows the conversation; `jarvis listen watch` shows it again
+later. Change the word with `--wake-word`. Use `jarvis listen status` and
 `jarvis listen stop` to check on it and to release the microphone. It does not
 start by itself after a reboot.
 
@@ -1225,7 +1228,7 @@ To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.
 
 If it does not react, run `jarvis listen test` to see what the microphone picks up
-and how each "hey" is understood. A longer wake word is recognized more reliably.
+and how each "computer" is understood. A longer wake word is recognized more reliably.
 
 Speech is transcribed locally with Faster-Whisper, and anything that does not
 begin with the wake word is discarded. Your requests and the replies are written

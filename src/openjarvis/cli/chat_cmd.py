@@ -19,9 +19,11 @@ from openjarvis.cli._voice_chat import (
     VoiceSession,
     confirm_by_voice,
     failure_reply,
+    hands_free_prompt,
     read_voice_input,
     read_wake_input,
     record_voice,
+    reply_language_note,
     speak,
 )
 from openjarvis.core.config import load_config
@@ -255,6 +257,10 @@ def chat(
     security = setup_security(config, engine, bus)
     engine = security.engine
 
+    agent_template = config.agent.default_system_prompt or ""
+    if wake_word:
+        agent_template = f"{agent_template}\n\n{hands_free_prompt(wake_word)}".strip()
+
     # Resolve agent (optional)
     agent = None
     mcp_clients: list = []
@@ -337,7 +343,7 @@ def chat(
                     from openjarvis.prompt.builder import SystemPromptBuilder
 
                     kwargs["prompt_builder"] = SystemPromptBuilder(
-                        agent_template=config.agent.default_system_prompt or "",
+                        agent_template=agent_template,
                         memory_files_config=effective_mf,
                         system_prompt_config=config.system_prompt,
                     )
@@ -453,7 +459,7 @@ def chat(
         from openjarvis.prompt.builder import SystemPromptBuilder
 
         builder = SystemPromptBuilder(
-            agent_template=config.agent.default_system_prompt or "",
+            agent_template=agent_template,
             memory_files_config=effective_mf,
             system_prompt_config=config.system_prompt,
         )
@@ -599,6 +605,16 @@ def chat(
                 agent_context = AgentContext()
                 if agent_context_message is not None:
                     agent_context.conversation.add(agent_context_message)
+                if wake_word:
+                    assert voice_session is not None
+                    note = reply_language_note(
+                        user_input, voice_session.get_stt_language()
+                    )
+                    # Persona files come after the template and may name it too.
+                    note = f"Your name is {wake_word.capitalize()}. {note}"
+                    agent_context.conversation.add(
+                        Message(role=Role.SYSTEM, content=note)
+                    )
                 for msg in history[:-1]:
                     if msg.role != Role.SYSTEM:
                         agent_context.conversation.add(msg)
@@ -620,6 +636,8 @@ def chat(
 
             history.append(Message(role=Role.ASSISTANT, content=content))
             console.print()
+            if wake_word:
+                console.print(f"[bold]{escape(wake_word.capitalize())}:[/bold]")
             console.print(Markdown(content))
             console.print()
             if wake_word:  # for the log, to tell what makes it slow

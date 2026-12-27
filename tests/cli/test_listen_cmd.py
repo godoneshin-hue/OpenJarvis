@@ -61,7 +61,7 @@ def test_start_status_stop(state, monkeypatch):
     process = psutil.Process(json.loads(state.read_text())["pid"])
     try:
         assert commands[0][3:] == [
-            *("chat", "--wake-word", "hey", "--engine", "ollama"),
+            *("chat", "--wake-word", "computer", "--engine", "ollama"),
             *("--skip-runtime-panel", "--num-gpu", "0"),
             *("--agent", "orchestrator", "--tools", listen_cmd._DEFAULT_TOOLS),
         ]
@@ -137,7 +137,7 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     )
     listen_cmd._LOG_FILE.write_text("You (voice): secret\nVoice input error: gone\n")
 
-    result = CliRunner().invoke(listen, ["test"])
+    result = CliRunner().invoke(listen, ["test", "--wake-word", "hey"])
 
     assert result.exit_code == 0, result.output
     assert "NOT RUNNING" in result.output
@@ -272,3 +272,22 @@ def test_start_uses_the_saved_key(state, monkeypatch):
     script = "import os; print(len(os.environ['GEMINI_API_KEY'])); raise SystemExit(1)"
     _fake_listener(monkeypatch, script)
     assert str(len(KEY)) in CliRunner().invoke(listen, ["start"]).output
+
+
+def test_watch_shows_the_conversation_until_the_listener_stops(state, monkeypatch):
+    log = listen_cmd._LOG_FILE
+    log.write_bytes("You (voice): 안녕\x1b]0;x\x07\n".encode())
+    alive = iter([True, False])
+
+    class Listener:
+        def is_running(self):
+            return next(alive)
+
+    def sleep(seconds):
+        with open(log, "ab") as file:
+            file.write("Computer: 네\n".encode())
+
+    monkeypatch.setattr(listen_cmd, "_running", Listener)
+    monkeypatch.setattr(listen_cmd.time, "sleep", sleep)
+    output = CliRunner().invoke(listen, ["watch"]).output
+    assert output == "You (voice): 안녕]0;x\nComputer: 네\nStopped listening.\n"

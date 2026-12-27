@@ -6,6 +6,7 @@ import io
 import struct
 import sys
 import threading
+import time
 import wave
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -31,12 +32,18 @@ QUIET = bytes(2048)
         ("ヘイ、今何時?", "今何時?"),
         ("They said hey", None),
         ("heyday", None),
+        ("Computer, play music", None),
         ("안녕하세요", None),
         ("", None),
     ],
 )
 def test_match_wake_word(text, expected):
     assert match_wake_word(text, "hey") == expected
+
+
+@pytest.mark.parametrize("text", ["Computer.", "컴퓨터!", "コンピューター"])
+def test_computer_is_matched_in_every_language(text):
+    assert match_wake_word(text, "computer") == ""
 
 
 def test_match_custom_wake_word():
@@ -47,9 +54,8 @@ def test_match_custom_wake_word():
 class _Mic:
     """Microphone whose utterances are already text."""
 
-    def __init__(self, heard, pending=False):
+    def __init__(self, heard):
         self.heard = iter(heard)
-        self.pending = pending
         self.cleared = 0
         self.loudest = 0.0
 
@@ -61,9 +67,6 @@ class _Mic:
 
     def utterance(self, **kwargs):
         return next(self.heard)
-
-    def speech_pending(self):
-        return self.pending
 
     def clear(self):
         self.cleared += 1
@@ -88,16 +91,12 @@ def test_speech_without_the_wake_word_is_ignored(monkeypatch, chime):
     assert mic.cleared == 1
 
 
-def test_request_in_the_same_breath_needs_no_chime(monkeypatch, chime):
-    assert _listen(monkeypatch, _Mic(["hey what time is it"])) == "what time is it"
+def test_request_in_the_same_breath_is_not_held_up(monkeypatch, chime):
+    on_request = Mock()
+    mic = _Mic(["hey what time is it"])
+    assert _listen(monkeypatch, mic, on_request=on_request) == "what time is it"
+    on_request.assert_called_once()
     chime.assert_not_called()
-
-
-def test_speech_right_after_the_wake_word_is_kept(monkeypatch, chime):
-    mic = _Mic(["hey", "몇 시야?"], pending=True)
-    assert _listen(monkeypatch, mic) == "몇 시야?"
-    chime.assert_not_called()
-    assert mic.cleared == 0
 
 
 def test_silence_after_the_wake_word_requires_it_again(monkeypatch, chime):
@@ -148,11 +147,9 @@ def test_short_clip_only_the_hint_matches_asks_for_the_request(monkeypatch, chim
 
 
 def test_calling_again_chimes_instead_of_falling_asleep(monkeypatch, chime):
-    # The second "hey" arrives while the first one is being transcribed.
-    mic = _Mic(["hey", "hey", "몇 시야?"], pending=True)
-    monkeypatch.setattr(mic, "speech_pending", Mock(side_effect=[True, False]))
+    mic = _Mic(["hey", "hey", "몇 시야?"])
     assert _listen(monkeypatch, mic) == "몇 시야?"
-    chime.assert_called_once()
+    assert chime.call_count == 2
 
 
 def test_chime_is_long_enough_for_sleeping_speakers(monkeypatch):
@@ -178,9 +175,8 @@ def test_utterance_keeps_pre_roll_and_stops_on_silence():
     with wave.open(io.BytesIO(audio)) as wav:
         # 5 pre-roll + 3 loud + 8 quiet chunks
         assert wav.getnframes() == 16 * 1024
-    assert mic.speech_pending()
     mic.clear()
-    assert not mic.speech_pending()
+    assert mic._chunks.empty()
 
 
 def test_utterance_times_out_without_speech():
@@ -220,7 +216,7 @@ def test_interrupted_reply_skips_remaining_sentences(monkeypatch):
 
     monkeypatch.setattr(voice_io, "play_wav", play)
     monkeypatch.setattr(
-        "openjarvis.speech.interrupt_key.tab_interrupt", lambda: nullcontext(pressed)
+        "openjarvis.speech.interrupt_key.space_interrupt", lambda: nullcontext(pressed)
     )
     backend = SimpleNamespace(
         backend_id="kokoro",
@@ -432,3 +428,39 @@ def test_steady_noise_does_not_keep_the_recording_going():
     heard = mic.utterance(silence_seconds=1.2)
     assert len(heard) / 32000 < 2.5
     assert mic.loudest == 8000
+
+
+def test_wake_reply_is_not_cut_off_by_the_answer(monkeypatch):
+    session, order = _voice_chat.VoiceSession(JarvisConfig()), []
+
+    def acknowledge():
+        time.sleep(0.1)
+        order.append("wake reply")
+
+    monkeypatch.setattr(session, "acknowledge_wake", acknowledge)
+    monkeypatch.setattr(_voice_chat, "_speak", lambda *a: order.append("answer"))
+    session.acknowledge_request()
+    _voice_chat.speak("답", MagicMock(), session)
+    assert order == ["wake reply", "answer"]
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [("몇 시야?", "Korean"), ("What time is it?", "English"), ("今何時？", "Chinese")]
+    + [("今何時ですか", "Japanese"), ("아이유 Good Day 틀어줘", "Korean")],
+)
+def test_reply_language_follows_the_request(text, language):
+    assert f"Reply in {language}" in _voice_chat.reply_language_note(text)
+
+
+def test_all_kanji_is_japanese_for_someone_who_speaks_japanese():
+    assert "in Japanese" in _voice_chat.reply_language_note("今何時？", "ko,en,ja")
+    assert "in Chinese" in _voice_chat.reply_language_note("现在几点", "zh,ja")
+
+
+def test_short_korean_request_missed_by_the_hint_is_heard(monkeypatch, chime):
+    clip = b"k" * 80000
+    answers = {(clip, True): "Come to talk", (clip, False): "컴퓨터, 오늘 날씨 어때"}
+    monkeypatch.setattr(wake_word, "Microphone", lambda: _Mic([clip]))
+    text = wait_for_request(lambda audio, hint: answers[audio, hint], "computer")
+    assert text == "오늘 날씨 어때"

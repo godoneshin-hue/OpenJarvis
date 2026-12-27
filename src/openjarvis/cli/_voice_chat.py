@@ -78,6 +78,7 @@ class VoiceSession:
         self._voice_prefs: tuple[str, str, float] | None = None
         self._voice_warned: set[str] = set()
         self._wake_reply: Any = None
+        self._acknowledging: threading.Thread | None = None
         # Held while a backend is resolved or warmed up, so a turn that starts
         # mid warm-up waits for the loaded model instead of loading a second copy.
         self._stt_lock = threading.RLock()
@@ -163,6 +164,19 @@ class VoiceSession:
             play_chime()
         else:
             play_wav(reply.audio, sample_rate=reply.sample_rate, lead_in=0.15)
+
+    def acknowledge_request(self) -> None:
+        """Answer the wake word while the request is already being worked on."""
+        self._acknowledging = threading.Thread(
+            target=self.acknowledge_wake, name="wake-reply", daemon=True
+        )
+        self._acknowledging.start()
+
+    def finish_acknowledging(self) -> None:
+        """Wait for that answer, which other playback would cut off."""
+        if self._acknowledging is not None:
+            self._acknowledging.join(timeout=5)
+            self._acknowledging = None
 
     def ring_alarm(self, text: str, stop: threading.Event) -> None:
         """Ring and say *text* a few times, until *stop* is set."""
@@ -284,6 +298,38 @@ def failure_reply(user_input: str) -> str:
     return _FAILURE_REPLIES.get(detect_language(user_input), _FAILURE_REPLIES["en"])
 
 
+_LANGUAGE_NAMES = {"ko": "Korean", "ja": "Japanese", "zh": "Chinese", "en": "English"}
+
+
+def hands_free_prompt(wake_word: str) -> str:
+    """Return instructions for an assistant that is called by *wake_word*."""
+    name = wake_word.capitalize()
+    return (
+        f"Your name is {name}, whatever other name these instructions give you. "
+        "You are spoken to, and your replies are read aloud: keep them short, "
+        "without lists or links. Always reply in the language of the user's latest "
+        "message, even if earlier messages, memories, or search results are in "
+        "another language."
+    )
+
+
+def reply_language_note(user_input: str, spoken: str | None = None) -> str:
+    """Tell the model which language *user_input* is in.
+
+    *spoken* lists the languages the user speaks, as in ``speech.language``.
+    """
+    from openjarvis.speech.windows_tts import detect_language
+
+    code = detect_language(user_input)
+    if code == "zh" and "ja" in (spoken or "") and "zh" not in (spoken or ""):
+        code = "ja"  # a short Japanese sentence can be all kanji
+    language = _LANGUAGE_NAMES[code]
+    return (
+        f"The user's latest message is in {language}. Reply in {language}, unless "
+        "they ask for another language or a translation."
+    )
+
+
 _ASK_AGAIN = {
     "ko": "잘 못 들었어요. 다시 말해 주세요.",
     "ja": "聞き取れませんでした。もう一度お願いします。",
@@ -399,6 +445,7 @@ def read_wake_input(
                 awake=awake,
                 on_wake=lambda: console.print("[dim cyan]Listening…[/dim cyan]"),
                 acknowledge=session.acknowledge_wake,
+                on_request=session.acknowledge_request,
                 ask_again=ask_again,
                 report=lambda message: console.print(f"[dim]{message}[/dim]"),
             )
@@ -463,11 +510,13 @@ def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool
 def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:
     """Synthesize and play text, reusing a healthy backend for the session.
 
-    Returns True when the user pressed Tab to cut the reply off.
+    Returns True when the user pressed Space to cut the reply off.
     """
-    from openjarvis.speech.interrupt_key import tab_interrupt
+    from openjarvis.speech.interrupt_key import space_interrupt
 
-    with tab_interrupt() as interrupt:
+    if session is not None:
+        session.finish_acknowledging()
+    with space_interrupt() as interrupt:
         _speak(text, console, session, interrupt)
         return interrupt.is_set()
 
@@ -629,8 +678,10 @@ def _play_pipelined(
 __all__ = [
     "VOICE_EXIT",
     "VoiceSession",
+    "hands_free_prompt",
     "read_voice_input",
     "read_wake_input",
     "record_voice",
+    "reply_language_note",
     "speak",
 ]

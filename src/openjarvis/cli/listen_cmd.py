@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 _STATE_FILE = DEFAULT_CONFIG_DIR / "listener.json"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
+_DEFAULT_WAKE_WORD = "computer"
 _GEMINI_VARIABLE = "GEMINI_API_KEY"
 _GEMINI_KEY = re.compile(r"(?:AQ\.|AIza)[\w.\-]{20,}")
 # The first start downloads the speech recognition model.
@@ -110,7 +112,7 @@ def listen() -> None:
 
 
 @listen.command()
-@click.option("--wake-word", default="hey", show_default=True)
+@click.option("--wake-word", default=_DEFAULT_WAKE_WORD, show_default=True)
 @click.option(
     "-e",
     "--engine",
@@ -212,6 +214,40 @@ def start(
         f"[green]Listening.[/green] Say {escape(repr(wake_word))}. "
         "You can close this window. Stop: jarvis listen stop"
     )
+    if sys.stdout.isatty():
+        _show_conversation(from_start=False)
+
+
+def _show_conversation(*, from_start: bool) -> None:
+    """Print what the listener logs until it stops or Ctrl+C is pressed."""
+    listener = _running()
+    if listener is None:
+        click.echo("Not listening.")
+        return
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+    try:
+        with open(_LOG_FILE, "rb") as log:
+            if not from_start:
+                log.seek(0, os.SEEK_END)
+            while True:
+                alive = listener.is_running()  # before reading, to miss nothing
+                text = decode(log.read())
+                # Replies may quote web pages, so no terminal control codes.
+                shown = "".join(c for c in text if c in "\n\t" or c.isprintable())
+                if shown:
+                    click.echo(shown, nl=False)
+                if not alive:
+                    click.echo("Stopped listening.")
+                    return
+                time.sleep(0.2)
+    except KeyboardInterrupt:
+        click.echo("\nStill listening in the background. Stop: jarvis listen stop")
+
+
+@listen.command()
+def watch() -> None:
+    """Show what you say and the replies, as they happen."""
+    _show_conversation(from_start=True)
 
 
 @listen.command()
@@ -282,7 +318,7 @@ def status() -> None:
 
 
 @listen.command()
-@click.option("--wake-word", default="hey", show_default=True)
+@click.option("--wake-word", default=_DEFAULT_WAKE_WORD, show_default=True)
 def test(wake_word: str) -> None:
     """Check the listener, the microphone, and how the wake word is heard."""
     import sounddevice as sd

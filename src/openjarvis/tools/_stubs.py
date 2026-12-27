@@ -147,6 +147,10 @@ class BaseTool(ABC):
     tool_id: str
     is_local: bool = True
 
+    def confirmation_prompt(self, params: Dict[str, Any]) -> str:
+        """The question asked before a tool that requires confirmation runs."""
+        return f"Allow execution of tool '{self.spec.name}' with args {params}?"
+
     @property
     @abstractmethod
     def spec(self) -> ToolSpec:
@@ -409,7 +413,7 @@ class ToolExecutor:
                     ),
                     success=False,
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
+            prompt = tool.confirmation_prompt(params)
             if not self._confirm_callback(prompt):
                 return ToolResult(
                     tool_name=tool_call.name,

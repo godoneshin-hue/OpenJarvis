@@ -52,6 +52,10 @@ SINK_POLICY: Dict[str, Set[TaintLabel]] = {
     # tainted data must never be POSTed/GET-appended to an arbitrary URL.
     "http_request": {TaintLabel.PII, TaintLabel.SECRET},
     "open_website": {TaintLabel.PII, TaintLabel.SECRET},
+    "play_youtube": {TaintLabel.PII, TaintLabel.SECRET},
+    # These two exist to pass on personal text; the user sees or hears it first.
+    "draft_email": {TaintLabel.SECRET},
+    "send_kakaotalk": {TaintLabel.SECRET},
     "channel_send": {TaintLabel.SECRET},
     "channel_tools": {TaintLabel.SECRET},
     "code_interpreter": {TaintLabel.SECRET},

@@ -21,8 +21,11 @@ _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
 # The first start downloads the speech recognition model.
 _START_TIMEOUT_SECONDS = 300
-# None of these runs a command or deletes anything: nobody can confirm it here.
-_DEFAULT_TOOLS = "web_search,open_app,open_website,media_control,write_note,calculator"
+# None of these runs a command or deletes anything. Sending a message asks first.
+_DEFAULT_TOOLS = (
+    "web_search,open_app,open_website,play_youtube,media_control,alarm,"
+    "send_kakaotalk,draft_email,write_note,calculator"
+)
 
 
 def mark_ready() -> None:

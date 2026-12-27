@@ -22,6 +22,18 @@ VOICE_EXIT = object()
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
 _MIN_SPEECH_CHUNK_CHARS = 20
 _MIC_RETRY_SECONDS = 5
+_ALARM_REPEATS = 5
+
+# A yes must be the whole answer: "네, 아니 잠깐만" is not one.
+_YES = re.compile(
+    r"(?:응|네|넵|예|그래|맞아|맞아요|좋아|좋아요|오케이|ok|okay|yes|yeah|sure|please"
+    r"|はい|うん|ええ|お願いします)*"
+    r"(?:(?:그렇게)?보내(?:줘|줘요|주세요|요|도돼)?|send(?:it)?|送って(?:ください)?)?"
+)
+_NO = re.compile(r"아니|안\s?돼|지\s?마|취소|\bno\b|cancel|don.?t|いいえ|やめ", re.I)
+_CONFIRM_START_SECONDS = 8.0
+_CONFIRM_SILENCE_SECONDS = 1.0
+_confirm_lock = threading.Lock()
 
 # Only local backends are warmed up with a real synthesis: for API backends
 # it would be a billed request the user never asked for.
@@ -151,6 +163,24 @@ class VoiceSession:
             play_chime()
         else:
             play_wav(reply.audio, sample_rate=reply.sample_rate, lead_in=0.15)
+
+    def ring_alarm(self, text: str, stop: threading.Event) -> None:
+        """Ring and say *text* a few times, until *stop* is set."""
+        from openjarvis.speech.voice_io import play_alarm
+
+        speech = None
+        try:
+            backend = self.get_tts_backend()
+            if backend is not None:
+                speech = self._synthesize(
+                    backend, text, self.synth_kwargs_for(backend)
+                ).audio
+        except Exception:
+            logger.warning("Could not speak the alarm", exc_info=True)
+        for _ in range(_ALARM_REPEATS):
+            play_alarm(speech)
+            if stop.wait(1):
+                return
 
     def get_stt_backend(self) -> Any:
         """Resolve and health-check STT once, then reuse the loaded backend."""
@@ -373,6 +403,48 @@ def read_wake_input(
             continue
         console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
         return text
+
+
+def _is_yes(answer: str) -> bool:
+    compact = re.sub(r"[\W_]+", "", answer).lower()
+    return bool(compact) and _YES.fullmatch(compact) is not None
+
+
+def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool:
+    """Ask *question* aloud; return True only for a clear spoken yes."""
+    from openjarvis.speech.voice_io import Microphone
+    from openjarvis.speech.windows_tts import detect_language
+
+    hint = {
+        "ko": "보내려면, 응 보내줘, 라고 말해 주세요.",
+        "ja": "よければ、はい、と言ってください。",
+    }.get(detect_language(question), "Say yes to go ahead.")
+    # Two tool calls at once must not ask over each other.
+    with _confirm_lock:
+        prompt = f"{question}\n{hint}"
+        for _ in range(2):
+            console.print(f"[yellow]{_terminal_safe_text(prompt)}[/yellow]")
+            speak(prompt, console, session)
+            # Opened after speaking, so it does not hear the question.
+            with Microphone() as mic:
+                heard = mic.utterance(
+                    silence_seconds=_CONFIRM_SILENCE_SECONDS,
+                    start_timeout=_CONFIRM_START_SECONDS,
+                )
+            if heard is None:
+                return False
+            answer = (
+                session.get_stt_backend()
+                .transcribe(heard, format="wav", language=session.get_stt_language())
+                .text.strip()
+            )
+            console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(answer)}")
+            if _is_yes(answer):
+                return True
+            if _NO.search(answer):
+                return False
+            prompt = hint
+        return False
 
 
 def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:

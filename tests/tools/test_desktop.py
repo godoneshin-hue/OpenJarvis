@@ -112,3 +112,49 @@ def test_notes_stay_in_their_folder_and_never_overwrite(opened, tmp_path, monkey
     assert texts == {"Note - 장보기.txt": "우유", "Note - 장보기 (2).txt": "빵"}
     assert sorted(opened) == sorted(str(p) for p in folder.iterdir())
     assert not tool.execute(title="x", content=" ").success
+
+
+def test_opens_store_app(opened, start_menu, monkeypatch):
+    target = "shell:AppsFolder\\Spotify!Spotify"
+    monkeypatch.setattr(desktop, "_apps_folder", lambda: {"Spotify": target})
+    assert desktop.OpenAppTool().execute(name="spotify").success
+    assert opened == [target]
+
+
+@pytest.fixture
+def browser(monkeypatch):
+    seen: list[str] = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda u: seen.append(u) or True)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("page", "url", "content"),
+    [
+        (
+            '"adRenderer":{"videoId":"AAAAAAAAAAA"},"videoRenderer":{"videoId":'
+            '"abc-DEF_123","x":1,"title":{"runs":[{"text":"\\"좋은 날\\" MV"}]}}',
+            "https://www.youtube.com/watch?v=abc-DEF_123",
+            'Playing: "좋은 날" MV',
+        ),
+        ("consent page", "https://www.youtube.com/results?search_query=a%26b", "Could"),
+    ],
+)
+def test_youtube(browser, monkeypatch, page, url, content):
+    response = desktop.httpx.Response(200, text=page)
+    monkeypatch.setattr(desktop.httpx, "get", lambda *a, **k: response)
+    result = desktop.PlayYouTubeTool().execute(query="a&b")
+    assert result.success and result.content.startswith(content)
+    assert browser == [url]
+
+
+def test_email_is_only_a_draft(browser):
+    tool = desktop.DraftEmailTool()
+    result = tool.execute(to="선생님", subject="숙제 & 질문", body="안녕\n#1")
+    assert result.success and "not sent" in result.content
+    assert browser == [
+        "https://mail.google.com/mail/?view=cm&fs=1&to="
+        "&su=숙제%20%26%20질문&body=안녕%0A%231"
+    ]
+    assert not tool.execute(subject="x", body="가" * 3000).success
+    assert len(browser) == 1

@@ -231,6 +231,34 @@ def play_chime() -> None:
     sd.wait()
 
 
+def play_alarm(speech: Optional[bytes] = None) -> None:
+    """Play an alarm sound, then the WAV *speech*.
+
+    It has a stream of its own, so it can ring while a reply is being played.
+    """
+    import numpy as np
+    import sounddevice as sd
+    import soundfile as sf
+
+    rate = 24000
+    t = np.arange(int(rate * 0.15)) / rate
+    beep = 0.5 * np.sin(2 * np.pi * 880 * t) * np.linspace(1, 0.2, t.size)
+    gap = np.zeros(int(rate * 0.1))
+    clips = [(np.concatenate([gap, gap, gap, *[beep, gap] * 4]), rate)]
+    if speech is not None:
+        clips.append(sf.read(io.BytesIO(speech), dtype="float32"))
+    for data, sample_rate in clips:
+        data = np.asarray(data, dtype="float32")
+        tail = np.zeros(
+            (int(sample_rate * _PLAYBACK_TAIL_SECONDS), *data.shape[1:]), "float32"
+        )
+        channels = data.shape[1] if data.ndim > 1 else 1
+        with sd.OutputStream(
+            samplerate=sample_rate, channels=channels, dtype="float32"
+        ) as stream:
+            stream.write(np.concatenate([data, tail]))
+
+
 def play_wav(
     audio: bytes,
     sample_rate: int = 24000,
@@ -286,6 +314,7 @@ def play_wav(
 
 __all__ = [
     "Microphone",
+    "play_alarm",
     "play_audio_file",
     "play_chime",
     "play_wav",

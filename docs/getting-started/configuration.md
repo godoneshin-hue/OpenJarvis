@@ -1216,7 +1216,8 @@ transcribed requests, the conversation, and remembered facts are then sent to th
 provider; audio is not.
 
 `jarvis listen start` lets the assistant search the web, open apps and websites,
-control sound, and write notes. Choose others with `--tools`, or `--tools none` for
+play YouTube, control sound, set alarms, draft emails, write notes, and send KakaoTalk
+messages. It reads each KakaoTalk message aloud and sends it only after a spoken yes. Choose others with `--tools`, or `--tools none` for
 conversation only.
 
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in

@@ -368,3 +368,41 @@ def test_hands_free_chat_says_when_the_engine_fails(monkeypatch, args, spoken):
     assert result.exit_code == 0, result.output
     assert "429 quota [free]" in result.output
     assert speak.call_count == spoken
+
+
+@pytest.mark.parametrize(
+    ("answer", "yes"),
+    [
+        *[(a, True) for a in ("응, 보내줘.", "네", "네 보내주세요", "Yes.", "はい")],
+        *[(a, False) for a in ("", "...", "아니", "네, 아니 잠깐만", "보내지 마")],
+        *[(a, False) for a in ("음", "안 보내", "Yes, but later", "뭐라고?")],
+    ],
+)
+def test_only_a_clear_yes_counts(answer, yes):
+    assert _voice_chat._is_yes(answer) is yes
+
+
+@pytest.mark.parametrize(
+    ("answers", "confirmed", "asked"),
+    [
+        (["응 보내줘"], True, 1),
+        (["아니 하지 마"], False, 1),
+        (["뭐라고?", "네"], True, 2),
+        (["뭐라고?", "글쎄"], False, 2),
+        ([None], False, 1),
+    ],
+)
+def test_confirm_by_voice(monkeypatch, answers, confirmed, asked):
+    heard = iter(answers)
+    mic = MagicMock()
+    mic.__enter__.return_value.utterance.side_effect = lambda **k: next(heard)
+    monkeypatch.setattr("openjarvis.speech.voice_io.Microphone", lambda: mic)
+    speak = Mock(return_value=False)
+    monkeypatch.setattr(_voice_chat, "speak", speak)
+    session = MagicMock()
+    session.get_stt_backend().transcribe = lambda audio, **k: SimpleNamespace(
+        text=audio
+    )
+    result = _voice_chat.confirm_by_voice("엄마에게 보낼까요?", MagicMock(), session)
+    assert result is confirmed
+    assert speak.call_count == asked

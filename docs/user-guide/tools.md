@@ -193,6 +193,10 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **File I/O** | `file_read` | Read file contents with safety validations |
 | **Desktop** | `open_app` | Open an installed app by name (Windows) |
 | **Desktop** | `open_website` | Show a web page in the default browser |
+| **Desktop** | `play_youtube` | Play the first YouTube result for a search |
+| **Desktop** | `draft_email` | Open a filled-in Gmail message for the user to send |
+| **Desktop** | `send_kakaotalk` | Send a KakaoTalk message through the PC app, after confirmation (Windows) |
+| **Desktop** | `alarm` | Alarms and timers that ring while the assistant runs |
 | **Desktop** | `media_control` | Volume, play/pause and track keys (Windows) |
 | **Desktop** | `write_note` | Save text as a new file in `~/OpenJarvis Notes` and open it |
 | **HTTP** | `http_request` | Make HTTP requests with SSRF protection |

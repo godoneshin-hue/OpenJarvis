@@ -16,6 +16,7 @@ from openjarvis.cli._tool_names import resolve_tool_names
 from openjarvis.cli._voice_chat import (
     VOICE_EXIT,
     VoiceSession,
+    confirm_by_voice,
     failure_reply,
     read_voice_input,
     read_wake_input,
@@ -302,6 +303,9 @@ def chat(
                     kwargs["max_turns"] = config.agent.max_turns
 
                     def _confirm(prompt: str) -> bool:
+                        if wake_word:  # there is no keyboard to answer with
+                            assert voice_session is not None
+                            return confirm_by_voice(prompt, console, voice_session)
                         console.print(
                             f"[yellow]Confirm:[/yellow] {prompt} [y/N] ",
                             end="",
@@ -367,6 +371,10 @@ def chat(
         # Overlap model loading with the user's first utterance instead of
         # paying for it inside the first turn.
         voice_session.warm_up()
+    if voice_session is not None:
+        from openjarvis.tools.alarm import set_ringer
+
+        set_ringer(voice_session.ring_alarm)
 
     # Print banner
     voice_hint = (

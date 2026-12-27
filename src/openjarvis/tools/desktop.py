@@ -7,17 +7,23 @@ an arbitrary command. None of them deletes or overwrites anything.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import sys
 import webbrowser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+
+import httpx
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+
+logger = logging.getLogger(__name__)
 
 # Windows' own apps, which have no Start menu shortcut or only an English one.
 _WINDOWS_APPS = {
@@ -44,6 +50,15 @@ _MEDIA_KEYS = {
     "previous_track": 0xB1,
 }
 _KEYEVENTF_KEYUP = 0x0002
+
+# The first ordinary result on a YouTube results page; ads and Shorts differ.
+_YOUTUBE_RESULT = re.compile(
+    r'"videoRenderer":\{"videoId":"([\w-]{11})"'
+    r'(?:.*?"title":\{"runs":\[\{"text":("(?:[^"\\]|\\.)*"))?',
+    re.DOTALL,
+)
+# Windows cuts longer addresses off.
+_MAX_URL_CHARS = 2000
 _VOLUME_PERCENT_PER_KEY = 2
 
 
@@ -70,6 +85,27 @@ def _start_menu() -> dict[str, str]:
             ):
                 apps.setdefault(path.stem, str(path))
     return apps
+
+
+def _apps_folder() -> dict[str, str]:
+    """Return every app Windows knows, Microsoft Store apps included."""
+    try:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        try:
+            shell = win32com.client.Dispatch("Shell.Application")
+            return {
+                item.Name: f"shell:AppsFolder\\{item.Path}"
+                for item in shell.NameSpace("shell:AppsFolder").Items()
+                if not _UNINSTALLER.search(item.Name)
+            }
+        finally:
+            pythoncom.CoUninitialize()
+    except Exception:  # pywin32 missing, or any COM failure
+        logger.debug("Could not list the apps folder", exc_info=True)
+        return {}
 
 
 def _find_app(name: str, installed: dict[str, str]) -> tuple[str, str] | None:
@@ -122,7 +158,7 @@ class OpenAppTool(BaseTool):
         name = str(params.get("name", ""))
         if sys.platform != "win32":
             return self._result("Opening apps works on Windows only.", False)
-        installed = _start_menu()
+        installed = {**_apps_folder(), **_start_menu()}
         found = _find_app(name, installed)
         if found is None:
             listing = ", ".join(sorted(installed)[:150])
@@ -150,9 +186,8 @@ class OpenWebsiteTool(BaseTool):
             name="open_website",
             description=(
                 "Show a web page in the user's browser. Also use it to show search"
-                " results on a site, such as"
-                " https://www.youtube.com/results?search_query=... for videos and"
-                " music, or https://map.naver.com/p/search/... for places. The page"
+                " results on a site, such as https://map.naver.com/p/search/... for"
+                " places. For videos and music use play_youtube. The page"
                 " content is not returned; use web_search to answer questions."
             ),
             parameters={
@@ -184,6 +219,129 @@ class OpenWebsiteTool(BaseTool):
         return ToolResult(
             tool_name=self.tool_id,
             content=f"Opened {parts.hostname}." if opened else "No browser found.",
+            success=opened,
+        )
+
+
+@ToolRegistry.register("play_youtube")
+class PlayYouTubeTool(BaseTool):
+    """Play the first YouTube result for a search."""
+
+    tool_id = "play_youtube"
+    is_local = False
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="play_youtube",
+            description=(
+                "Find a song or video on YouTube and start playing it in the user's"
+                " browser."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "What to play, e.g. '아이유 좋은 날'.",
+                    },
+                },
+                "required": ["query"],
+            },
+            category="desktop",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        query = str(params.get("query", "")).strip()
+        if not query:
+            return ToolResult(
+                tool_name=self.tool_id, content="Nothing to search for.", success=False
+            )
+        results = f"https://www.youtube.com/results?search_query={quote(query)}"
+        match = None
+        try:
+            page = httpx.get(
+                results,
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=10,
+                follow_redirects=True,
+            )
+            match = _YOUTUBE_RESULT.search(page.text)
+        except httpx.HTTPError as exc:
+            logger.debug("YouTube search failed: %s", exc)
+        if match is None:
+            opened = webbrowser.open(results)
+            content = "Could not pick a video, so the search results are open."
+        else:
+            opened = webbrowser.open(f"https://www.youtube.com/watch?v={match[1]}")
+            title = json.loads(match[2]) if match[2] else query
+            content = f"Playing: {title}"
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=content if opened else "No browser found.",
+            success=opened,
+        )
+
+
+@ToolRegistry.register("draft_email")
+class DraftEmailTool(BaseTool):
+    """Open a filled-in Gmail message for the user to send."""
+
+    tool_id = "draft_email"
+    is_local = False
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="draft_email",
+            description=(
+                "Write an email: opens Gmail with the message filled in, and the user"
+                " checks it and presses Send. It is not sent automatically: say so."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string",
+                        "description": "Email address, or empty if not known.",
+                    },
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["subject", "body"],
+            },
+            category="desktop",
+            required_capabilities=["network:fetch"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        to = str(params.get("to") or "").strip()
+        url = "https://mail.google.com/mail/?view=cm&fs=1"
+        for key, value in (
+            ("to", to if "@" in to else ""),
+            ("su", params.get("subject")),
+            ("body", params.get("body")),
+        ):
+            # Browsers encode other scripts themselves. Doing it here would make
+            # Korean text nine times as long.
+            url += f"&{key}=" + "".join(
+                quote(c, safe="") if c.isascii() else c for c in str(value or "")
+            )
+        if len(url) > _MAX_URL_CHARS:
+            return ToolResult(
+                tool_name=self.tool_id,
+                content="Too long for this. Use write_note for the text instead.",
+                success=False,
+            )
+        opened = webbrowser.open(url)
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=(
+                "The email is open in Gmail, not sent yet."
+                if opened
+                else "No browser found."
+            ),
             success=opened,
         )
 
@@ -313,4 +471,11 @@ class WriteNoteTool(BaseTool):
         )
 
 
-__all__ = ["MediaControlTool", "OpenAppTool", "OpenWebsiteTool", "WriteNoteTool"]
+__all__ = [
+    "DraftEmailTool",
+    "MediaControlTool",
+    "OpenAppTool",
+    "OpenWebsiteTool",
+    "PlayYouTubeTool",
+    "WriteNoteTool",
+]

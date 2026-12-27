@@ -169,11 +169,11 @@ def test_start_picks_tools(state, monkeypatch, config, args, enabled, agent, exp
 
 
 def test_default_tools_exist():
-    from openjarvis.tools import calculator, desktop, web_search
+    from openjarvis.tools import alarm, calculator, desktop, kakaotalk, web_search
 
     defined = {
         cls.tool_id
-        for module in (calculator, desktop, web_search)
+        for module in (alarm, calculator, desktop, kakaotalk, web_search)
         for cls in vars(module).values()
         if isinstance(cls, type) and hasattr(cls, "tool_id")
     }

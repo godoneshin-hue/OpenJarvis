@@ -235,6 +235,7 @@ class CapabilityPolicy:
 DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "agent_kill": [Capability.SYSTEM_ADMIN],
     "agent_list": [Capability.SYSTEM_ADMIN],
+    "alarm": [Capability.SCHEDULE_CREATE],
     "agent_send": [Capability.SYSTEM_ADMIN],
     "agent_spawn": [Capability.SYSTEM_ADMIN],
     "apply_patch": [Capability.FILE_WRITE],
@@ -258,6 +259,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "db_query": [Capability.CODE_EXECUTE],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
+    "draft_email": [Capability.NETWORK_FETCH],
     "execute_pending_actions": [
         Capability.SYSTEM_ADMIN,
         Capability.CHANNEL_SEND,
@@ -292,6 +294,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "open_website": [Capability.NETWORK_FETCH],
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
+    "play_youtube": [Capability.NETWORK_FETCH],
     "queue_action": [Capability.MEMORY_WRITE],
     "record_decision": [Capability.SYSTEM_ADMIN, Capability.MEMORY_WRITE],
     "repl": [Capability.CODE_EXECUTE],
@@ -299,6 +302,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "retrieval": [Capability.MEMORY_READ],
     "scan_chunks": [Capability.MEMORY_READ],
     "schedule_task": [Capability.SCHEDULE_CREATE],
+    "send_kakaotalk": [Capability.CHANNEL_SEND],
     "shell_exec": [Capability.CODE_EXECUTE],
     "skill_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "text_to_speech": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],

@@ -131,6 +131,8 @@ desktop = [
     "winrt-Windows.Foundation.Collections>=3.2; sys_platform == 'win32'",
     "winrt-Windows.Media.SpeechSynthesis>=3.2; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=3.2; sys_platform == 'win32'",
+    # Lists Microsoft Store apps (tools/desktop.py).
+    "pywin32>=306; sys_platform == 'win32'",
 ]
 # Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
 # present on PATH (brew install espeak-ng) for out-of-dictionary words.

@@ -1,12 +1,14 @@
-"""Tests for the built-in Windows TTS backend (PowerShell is mocked)."""
+"""Tests for the built-in Windows TTS backend (WinRT is mocked)."""
 
 from __future__ import annotations
 
-import base64
 import io
-import json
-import subprocess
+import sys
+import types
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,22 +36,78 @@ def _wav() -> bytes:
     return buf.getvalue()
 
 
+class _Op:
+    def __init__(self, value):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+
 @pytest.fixture
 def requests(monkeypatch):
+    """Fake the PyWinRT modules and record each utterance."""
     seen = []
 
-    def fake_run(argv, *, input, **kwargs):
-        request = json.loads(base64.b64decode(input))
-        seen.append(request)
-        if request["action"] == "voices":
-            lines = ["\t".join(voice).encode() for voice in VOICES]
-        else:
-            lines = [_wav()]
-        out = b"\r\n".join(base64.b64encode(line) for line in lines)
-        return subprocess.CompletedProcess(argv, 0, out, b"")
+    class Synth:
+        all_voices = [
+            SimpleNamespace(id=i, display_name=n, language=lang)
+            for i, n, lang in VOICES
+        ]
 
-    monkeypatch.setattr(windows_tts.subprocess, "run", fake_run)
-    return seen
+        def __init__(self):
+            self.voice = None
+            self.options = SimpleNamespace(speaking_rate=1.0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def synthesize_text_to_stream_async(self, text):
+            seen.append(
+                {
+                    "voice": self.voice.id,
+                    "text": text,
+                    "speed": self.options.speaking_rate,
+                }
+            )
+            stream = SimpleNamespace(
+                size=len(_wav()), get_input_stream_at=lambda pos: _wav()[pos:]
+            )
+            return _Op(nullcontext(stream))
+
+    class Reader:
+        def __init__(self, data):
+            self._data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def load_async(self, count):
+            return _Op(count)
+
+        def read_bytes(self, buffer):
+            buffer[:] = self._data
+
+    speech = types.ModuleType("winrt.windows.media.speechsynthesis")
+    speech.SpeechSynthesizer = Synth
+    streams = types.ModuleType("winrt.windows.storage.streams")
+    streams.DataReader = Reader
+    for name in ("winrt", "winrt.windows", "winrt.windows.media"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(
+        sys.modules, "winrt.windows.storage", types.ModuleType("winrt.windows.storage")
+    )
+    monkeypatch.setitem(sys.modules, speech.__name__, speech)
+    monkeypatch.setitem(sys.modules, streams.__name__, streams)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        monkeypatch.setattr(windows_tts, "_worker", worker)
+        yield seen
 
 
 @pytest.mark.parametrize(
@@ -92,28 +150,19 @@ def test_requested_voice_applies_only_to_its_language(requests):
     assert requests[-1]["voice"] == "id-en2"
     backend.synthesize("안녕", voice_id="mark")
     assert requests[-1]["voice"] == "id-ko"
-    assert [r["action"] for r in requests].count("voices") == 1
 
 
-def test_missing_language_falls_back_and_warns(requests, monkeypatch, caplog):
-    monkeypatch.setitem(globals(), "VOICES", VOICES[:2])
-    WindowsTTSBackend().synthesize("안녕")
+def test_missing_language_falls_back_and_warns(requests, caplog):
+    backend = WindowsTTSBackend()
+    backend._voices = backend._list_voices()[:2]
+    backend.synthesize("안녕")
     assert requests[-1]["voice"] == "id-en-gb"
     assert "No Windows voice for 'ko'" in caplog.text
 
 
-def test_failure_reports_stderr(monkeypatch):
-    monkeypatch.setattr(
-        windows_tts.subprocess,
-        "run",
-        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, b"", b"boom"),
-    )
-    with pytest.raises(RuntimeError, match="boom"):
-        WindowsTTSBackend().synthesize("Hello")
-
-
-def test_script_is_safe_as_a_command_argument():
-    assert '"' not in windows_tts._SCRIPT
+def test_speed_is_clamped_to_the_supported_range(requests):
+    WindowsTTSBackend().synthesize("Hello", speed=99)
+    assert requests[-1]["speed"] == 6.0
 
 
 def test_unhealthy_off_windows(monkeypatch):

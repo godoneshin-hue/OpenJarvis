@@ -369,7 +369,8 @@ def chat(
 
     # Print banner
     voice_hint = (
-        f"  [magenta]Hands-free[/magenta] — say {escape(repr(wake_word))}, then speak.\n"
+        f"  [magenta]Hands-free[/magenta] — say {escape(repr(wake_word))}, "
+        "then speak.\n"
         if wake_word
         else "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
         "to speak; silence stops recording.\n"

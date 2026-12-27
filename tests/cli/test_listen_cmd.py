@@ -154,7 +154,12 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     ("args", "enabled", "agent", "expected"),
     [
         (["--tools", "none"], "", "simple", []),
-        ([], "think", "simple", ["--agent", "orchestrator", "--tools", "think"]),
+        (
+            [],
+            ["code_interpreter", "shell_exec"],
+            "simple",
+            ["--agent", "orchestrator", "--tools", listen_cmd._DEFAULT_TOOLS],
+        ),
         (
             ["--tools", "calculator"],
             "think",

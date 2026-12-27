@@ -125,8 +125,8 @@ def listen() -> None:
     "--tools",
     default=None,
     help=(
-        "Comma-separated tools it may use; 'none' only talks. Default: the tools in "
-        f"your config, else {_DEFAULT_TOOLS}."
+        "Comma-separated tools it may use; 'none' only talks. The tools in your "
+        f"config are not used here. Default: {_DEFAULT_TOOLS}."
     ),
 )
 def start(
@@ -154,11 +154,10 @@ def start(
             cmd += [flag, str(value)]
 
     if tools != "none":
-        config = load_config()
-        names = resolve_tool_names(
-            tools, config.tools.enabled, config.agent.tools, _DEFAULT_TOOLS
-        )
-        agent = config.agent.default_agent
+        # Not the config's tools: a generated config lists ones that run commands
+        # and code, which must not follow from a misheard sentence.
+        names = resolve_tool_names(tools, _DEFAULT_TOOLS)
+        agent = load_config().agent.default_agent
         # The default "simple" agent cannot use tools.
         agent = "orchestrator" if agent in ("", "none", "simple") else agent
         cmd += ["--agent", agent, "--tools", ",".join(names)]

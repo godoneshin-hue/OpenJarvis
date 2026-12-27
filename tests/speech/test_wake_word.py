@@ -122,9 +122,10 @@ def _scripted(monkeypatch, clips, answers):
 def test_only_short_clips_are_expected_to_be_the_wake_word(monkeypatch, chime):
     short, long = b"s" * 40000, b"l" * 120000
     answers = {(long, False): "안녕", (short, True): "hey", (b"r", False): "몇 시야?"}
+    answers[b"r", True] = "me?"
     text, seen = _scripted(monkeypatch, [long, short, b"r"], answers)
     assert text == "몇 시야?"
-    assert seen == [False, True, False]
+    assert seen == [False, True, True, False]
 
 
 def test_short_request_is_transcribed_again_without_the_hint(monkeypatch, chime):
@@ -137,11 +138,30 @@ def test_short_clip_only_the_hint_matches_asks_for_the_request(monkeypatch, chim
     answers = {
         (b"a", True): "hey why?",
         (b"a", False): "해봐",
+        (b"b", True): "on",
         (b"b", False): "안녕",
     }
     text, _ = _scripted(monkeypatch, [b"a", b"b"], answers)
     assert text == "안녕"
     chime.assert_called_once()
+
+
+def test_calling_again_chimes_instead_of_falling_asleep(monkeypatch, chime):
+    # The second "hey" arrives while the first one is being transcribed.
+    mic = _Mic(["hey", "hey", "몇 시야?"], pending=True)
+    monkeypatch.setattr(mic, "speech_pending", Mock(side_effect=[True, False]))
+    assert _listen(monkeypatch, mic) == "몇 시야?"
+    chime.assert_called_once()
+
+
+def test_chime_is_long_enough_for_sleeping_speakers(monkeypatch):
+    device = SimpleNamespace(play=Mock(), wait=Mock())
+    monkeypatch.setitem(sys.modules, "sounddevice", device)
+    voice_io.play_chime()
+    samples, rate = device.play.call_args.args
+    assert not samples[: int(rate * 0.2)].any()
+    assert len(samples) / rate > 0.6
+    assert 0.3 < abs(samples).max() < 1
 
 
 def _microphone(chunks):

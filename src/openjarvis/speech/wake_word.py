@@ -19,6 +19,8 @@ _WAKE_SILENCE_SECONDS = 0.6
 # A clip this short (pre-roll and trailing silence included) may be a lone word.
 _LONE_WORD_WAV_BYTES = 3 * 32000
 _REQUEST_SILENCE_SECONDS = 1.2
+# The longer trailing silence of a request leaves the same room for one word.
+_REPEATED_WAKE_WAV_BYTES = int(2.3 * 32000)
 _REQUEST_START_SECONDS = 6.0
 
 
@@ -73,12 +75,21 @@ def wait_for_request(
             )
             if heard is None:
                 continue
+            # People call again when they did not notice a reaction. That is not
+            # a request: answer with the chime instead of going back to sleep.
+            if (
+                len(heard) <= _REPEATED_WAKE_WAV_BYTES
+                and match_wake_word(transcribe(heard, True), wake_word) == ""
+            ):
+                awake = True
+                continue
             text = transcribe(heard, False)
             request = match_wake_word(text, wake_word)
             if request is None:
                 request = text
             if request:
                 return request
+            awake = bool(text)
 
 
 __all__ = ["match_wake_word", "wait_for_request"]

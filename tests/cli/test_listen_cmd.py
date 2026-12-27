@@ -114,7 +114,9 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
         health=lambda: True,
         transcribe=lambda *a, **k: SimpleNamespace(text=" Hey."),
     )
+    chimes = []
     monkeypatch.setattr(voice_io, "Microphone", Mic)
+    monkeypatch.setattr(voice_io, "play_chime", lambda: chimes.append(1))
     monkeypatch.setattr(VoiceSession, "get_stt_backend", lambda self: backend)
     monkeypatch.setitem(
         sys.modules,
@@ -133,3 +135,4 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     assert "Background noise: 30" in result.output
     assert result.output.count("OK: 'Hey.'") == 4
     assert "nothing loud enough" in result.output
+    assert chimes == [1]

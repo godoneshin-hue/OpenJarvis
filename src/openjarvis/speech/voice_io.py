@@ -215,9 +215,13 @@ def play_chime() -> None:
     import sounddevice as sd
 
     rate = 24000
-    t = np.arange(int(rate * 0.12)) / rate
-    tone = 0.2 * np.sin(2 * np.pi * 880 * t) * np.linspace(1, 0, t.size)
-    sd.play(tone.astype("float32"), rate)
+    t = np.arange(int(rate * 0.2)) / rate
+    fade = np.linspace(1, 0, t.size)
+    notes = [0.5 * np.sin(2 * np.pi * hz * t) * fade for hz in (660, 990)]
+    # Sleeping speakers swallow the first moments of playback, which used to be
+    # the whole chime.
+    lead_in = np.zeros(int(rate * 0.25))
+    sd.play(np.concatenate([lead_in, *notes]).astype("float32"), rate)
     sd.wait()
 
 

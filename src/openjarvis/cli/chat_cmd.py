@@ -16,6 +16,7 @@ from openjarvis.cli._tool_names import resolve_tool_names
 from openjarvis.cli._voice_chat import (
     VOICE_EXIT,
     VoiceSession,
+    failure_reply,
     read_voice_input,
     read_wake_input,
     record_voice,
@@ -624,7 +625,10 @@ def chat(
         except KeyboardInterrupt:
             console.print("\n[dim]Generation interrupted.[/dim]")
         except Exception as exc:
-            console.print(f"\n[red]Error: {exc}[/red]\n")
+            console.print(f"\n[red]Error: {escape(str(exc))}[/red]\n")
+            if wake_word:
+                assert voice_session is not None
+                interrupted = speak(failure_reply(user_input), console, voice_session)
 
 
 __all__ = ["chat"]

@@ -237,6 +237,23 @@ class VoiceSession:
         self._tts_backend = None
 
 
+_FAILURE_REPLIES = {
+    "ko": "지금은 대답할 수 없어요. 잠시 후에 다시 말해 주세요.",
+    "ja": "今は答えられません。少し後でもう一度話してください。",
+    "en": "I can't answer right now. Please try again in a moment.",
+}
+
+
+def failure_reply(user_input: str) -> str:
+    """Return a spoken apology in the language of *user_input*.
+
+    Hands-free there is no screen, so an unreported error looks like being ignored.
+    """
+    from openjarvis.speech.windows_tts import detect_language
+
+    return _FAILURE_REPLIES.get(detect_language(user_input), _FAILURE_REPLIES["en"])
+
+
 def read_voice_input(console: Any, session: VoiceSession) -> Optional[str] | object:
     """Accept a typed command/message, or record after an empty submission."""
     try:

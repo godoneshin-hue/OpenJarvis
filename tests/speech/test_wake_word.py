@@ -323,3 +323,48 @@ def test_language_list_only_reaches_faster_whisper(monkeypatch, backend_id, expe
         session, "get_stt_backend", lambda: SimpleNamespace(backend_id=backend_id)
     )
     assert session.get_stt_language() == expected
+
+
+@pytest.mark.parametrize(
+    ("request_text", "start"),
+    [("몇 시야?", "지금은"), ("今何時ですか", "今は"), ("What time is it?", "I can't")],
+)
+def test_failure_reply_uses_the_language_of_the_request(request_text, start):
+    assert _voice_chat.failure_reply(request_text).startswith(start)
+
+
+@pytest.mark.parametrize(("args", "spoken"), [(["--wake-word", "hey"], 1), ([], 0)])
+def test_hands_free_chat_says_when_the_engine_fails(monkeypatch, args, spoken):
+    from click.testing import CliRunner
+
+    from openjarvis.cli import chat_cmd
+
+    config = JarvisConfig()
+    config.agent.default_agent = "none"
+    config.agent.context_from_memory = False
+    config.memory.enabled = False
+    engine = MagicMock()
+    engine.generate.side_effect = RuntimeError("429 quota [free]")
+    speak = Mock(return_value=False)
+    monkeypatch.setattr(chat_cmd, "load_config", lambda: config)
+    monkeypatch.setattr(
+        "openjarvis.engine.get_engine", lambda *a, **k: ("cloud", engine)
+    )
+    monkeypatch.setattr(
+        "openjarvis.security.setup_security",
+        lambda config, engine, bus: SimpleNamespace(
+            engine=engine, capability_policy=None, rate_limiter=None
+        ),
+    )
+    session = MagicMock()
+    monkeypatch.setattr(chat_cmd, "VoiceSession", lambda config: session)
+    monkeypatch.setattr(
+        chat_cmd, "read_wake_input", Mock(side_effect=["안녕", chat_cmd.VOICE_EXIT])
+    )
+    monkeypatch.setattr(chat_cmd, "speak", speak)
+    result = CliRunner().invoke(
+        chat_cmd.chat, [*args, "-m", "x"], input="안녕\n/quit\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "429 quota [free]" in result.output
+    assert speak.call_count == spoken

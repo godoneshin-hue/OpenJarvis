@@ -1209,6 +1209,12 @@ time is it". Change the word with `--wake-word`. Use `jarvis listen status` and
 `jarvis listen stop` to check on it and to release the microphone. It does not
 start by itself after a reboot.
 
+Replies come from the local Ollama model. For faster ones from a cloud model, set
+its API key and pass both options, for example `--engine cloud --model
+gemini-3.5-flash-lite` with `GEMINI_API_KEY` and the `inference-google` extra. Your
+transcribed requests, the conversation, and remembered facts are then sent to that
+provider; audio is not.
+
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.
 

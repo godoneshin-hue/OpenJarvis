@@ -330,6 +330,32 @@ def reply_language_note(user_input: str, spoken: str | None = None) -> str:
     )
 
 
+# The whole request must match: "turn it off" alone could mean the music, and
+# stopping by mistake leaves nobody to call.
+_STOP_LISTENING = re.compile(
+    r"(?:이제|그럼)?(?:대화|듣기)(?:를|을|는|은)?(?:이제)?"
+    r"(?:그만|종료|끝|끝내|멈춰|중지)(?:하자|할게|할래|해?(?:줘|줄래)|해|자|죠)?(?:요)?"
+    r"|(?:이제)?그만들어(?:줘)?(?:요)?"
+    r"|(?:please)?(?:stoplistening|end(?:the|this)?conversation)(?:please|now)?"
+    r"|(?:会話|聞き取り)を?(?:終了|終わり|終わって|やめて)(?:して)?(?:ください)?"
+)
+_GOODBYE = {
+    "ko": "네, 이제 그만 들을게요.",
+    "ja": "はい、聞き取りを終了します。",
+    "en": "Okay, I'll stop listening.",
+}
+
+
+def stop_reply(user_input: str) -> str | None:
+    """Return a goodbye if *user_input* asks to stop listening, else None."""
+    from openjarvis.speech.windows_tts import detect_language
+
+    if not _STOP_LISTENING.fullmatch(re.sub(r"[\W_]+", "", user_input).lower()):
+        return None
+    code = detect_language(user_input)
+    return _GOODBYE["ja" if code == "zh" else code]
+
+
 _ASK_AGAIN = {
     "ko": "잘 못 들었어요. 다시 말해 주세요.",
     "ja": "聞き取れませんでした。もう一度お願いします。",
@@ -697,4 +723,5 @@ __all__ = [
     "record_voice",
     "reply_language_note",
     "speak",
+    "stop_reply",
 ]

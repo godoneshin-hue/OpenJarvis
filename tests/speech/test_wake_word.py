@@ -355,8 +355,9 @@ def test_hands_free_chat_says_when_the_engine_fails(monkeypatch, args, spoken):
     )
     session = MagicMock()
     monkeypatch.setattr(chat_cmd, "VoiceSession", lambda config: session)
+    # Nothing is read after the last request, which stops the listener.
     monkeypatch.setattr(
-        chat_cmd, "read_wake_input", Mock(side_effect=["안녕", chat_cmd.VOICE_EXIT])
+        chat_cmd, "read_wake_input", Mock(side_effect=["안녕", "대화 끝내죠"])
     )
     monkeypatch.setattr(chat_cmd, "speak", speak)
     result = CliRunner().invoke(
@@ -364,7 +365,8 @@ def test_hands_free_chat_says_when_the_engine_fails(monkeypatch, args, spoken):
     )
     assert result.exit_code == 0, result.output
     assert "429 quota [free]" in result.output
-    assert speak.call_count == spoken
+    assert engine.generate.call_count == 1
+    assert speak.call_count == 2 * spoken  # the apology and the goodbye
 
 
 @pytest.mark.parametrize(
@@ -464,3 +466,21 @@ def test_short_korean_request_missed_by_the_hint_is_heard(monkeypatch, chime):
     monkeypatch.setattr(wake_word, "Microphone", lambda: _Mic([clip]))
     text = wait_for_request(lambda audio, hint: answers[audio, hint], "computer")
     assert text == "오늘 날씨 어때"
+
+
+@pytest.mark.parametrize(
+    ("text", "start"),
+    [
+        *[
+            (t, "네")
+            for t in ("대화 끝내죠", "대화 끝내줘.", "대화 종료")
+        ],
+        *[(t, "네") for t in ("이제 그만 들어", "듣기 그만해", "듣기 종료해 줘")],
+        *[("Stop listening.", "Okay"), ("会話を終了して", "はい")],
+        *[(t, None) for t in ("꺼줘", "그만", "노래 그만 들어", "대화", "stop")],
+        *[(t, None) for t in ("대화 끝내는 방법 알려줘", "음악 멈춰", "대화 끝났어?")],
+    ],
+)
+def test_only_a_clear_request_stops_the_listener(text, start):
+    reply = _voice_chat.stop_reply(text)
+    assert reply is None if start is None else reply.startswith(start)

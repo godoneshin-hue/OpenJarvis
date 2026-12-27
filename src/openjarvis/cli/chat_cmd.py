@@ -25,6 +25,7 @@ from openjarvis.cli._voice_chat import (
     record_voice,
     reply_language_note,
     speak,
+    stop_reply,
 )
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus
@@ -507,6 +508,10 @@ def chat(
             if result is None:
                 continue  # nothing heard, loop again
             user_input = result
+            if wake_word and (goodbye := stop_reply(user_input)):
+                speak(goodbye, console, voice_session)
+                console.print("\n[dim]Goodbye![/dim]")
+                break
         else:
             user_input = _read_input()
             if user_input is None:

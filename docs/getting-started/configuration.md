@@ -1227,6 +1227,9 @@ conversation only.
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.
 
+Say "computer, stop listening" to stop it without a terminal. Starting it again
+needs `jarvis listen start`.
+
 On Windows, `jarvis listen pictures` lets you choose wallpapers that show whether
 it is waiting, listening, thinking, or speaking. Skipped ones use the picture for
 listening, or your own wallpaper, which comes back when listening stops.

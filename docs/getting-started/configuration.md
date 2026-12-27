@@ -1179,6 +1179,13 @@ OpenJarvis respects the following environment variables:
 In the desktop app, you can save `ATLASCLOUD_API_KEY` in **Cloud Models** or
 **Settings → API Keys** instead of setting an environment variable.
 
+### Windows built-in speech output
+
+On Windows, `tts_backend = "windows"` uses the built-in Windows voices. It is
+free, works offline, and picks a Korean, Japanese, Chinese, or English voice for
+each sentence. Add the voices you need in **Settings > Time & language > Speech >
+Manage voices**. `voice_id` is optional: part of a voice name such as `Zira`.
+
 ### ElevenLabs speech output
 
 To select ElevenLabs, set `tts_backend = "elevenlabs"` in `[speech]` and provide

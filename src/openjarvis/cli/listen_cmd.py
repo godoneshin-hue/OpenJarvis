@@ -164,9 +164,9 @@ def test(wake_word: str) -> None:
     """Check the listener, the microphone, and how the wake word is heard."""
     import sounddevice as sd
 
-    from openjarvis.cli._voice_chat import VoiceSession
+    from openjarvis.cli._voice_chat import VoiceSession, transcribe_wake_word
     from openjarvis.speech.voice_io import _SILENCE_THRESHOLD, Microphone
-    from openjarvis.speech.wake_word import match_wake_word
+    from openjarvis.speech.wake_word import _WAKE_SILENCE_SECONDS, match_wake_word
 
     process = _running()
     click.echo(f"1. Background listener: {'running' if process else 'NOT RUNNING'}")
@@ -186,19 +186,29 @@ def test(wake_word: str) -> None:
         with Microphone() as mic:
             click.echo("   Stay quiet for 2 seconds…")
             _, quiet = mic.record(2)
-            click.echo(f"   >>> Now say {wake_word!r} a few times (5 seconds) <<<")
-            audio, loud = mic.record(5)
+            noise = sorted(quiet)[len(quiet) // 2]
+            click.echo(
+                f"3. Background noise: {noise:.0f} (must be below {_SILENCE_THRESHOLD})"
+            )
+            click.echo(f"4. Say {wake_word!r} each time you are asked, five times.")
+            for number in range(1, 6):
+                click.echo(f"   {number}) say it now")
+                heard = mic.utterance(
+                    silence_seconds=_WAKE_SILENCE_SECONDS, start_timeout=6
+                )
+                if heard is None:
+                    click.echo("      nothing loud enough was heard")
+                    continue
+                hinted = transcribe_wake_word(backend, heard, wake_word)
+                plain = backend.transcribe(heard, format="wav", language="en").text
+                verdict = "NO" if match_wake_word(hinted, wake_word) is None else "OK"
+                click.echo(
+                    f"      {verdict}: {hinted!r}  plain: {plain.strip()!r}  "
+                    f"{len(heard) / 32000:.1f}s"
+                )
+                mic.clear()
     except Exception as exc:
         raise click.ClickException(f"Microphone: {exc}") from exc
-    noise = sorted(quiet)[len(quiet) // 2]
-    click.echo(
-        f"3. Level: quiet {noise:.0f}, speaking {max(loud):.0f} "
-        f"(needs quiet < {_SILENCE_THRESHOLD} < speaking)"
-    )
-    for language in ("en", None):
-        text = backend.transcribe(audio, format="wav", language=language).text.strip()
-        matched = "yes" if match_wake_word(text, wake_word) is not None else "NO"
-        click.echo(f"4. Heard ({language or 'auto'}): {text!r}  wake word: {matched}")
 
 
 __all__ = ["listen", "mark_ready"]

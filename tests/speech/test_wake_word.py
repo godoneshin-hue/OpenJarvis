@@ -77,7 +77,7 @@ def chime(monkeypatch):
 
 def _listen(monkeypatch, mic, **kwargs):
     monkeypatch.setattr(wake_word, "Microphone", lambda: mic)
-    return wait_for_request(lambda audio, language: audio, "hey", **kwargs)
+    return wait_for_request(lambda audio, expect_wake_word: audio, "hey", **kwargs)
 
 
 def test_speech_without_the_wake_word_is_ignored(monkeypatch, chime):
@@ -108,19 +108,40 @@ def test_awake_skips_the_wake_word_once(monkeypatch, chime):
     assert _listen(monkeypatch, _Mic(["그만"]), awake=True) == "그만"
 
 
-def test_only_a_lone_wake_word_is_forced_to_english(monkeypatch, chime):
-    short, long = b"s" * 40000, b"l" * 90000
+def _scripted(monkeypatch, clips, answers):
     seen = []
 
-    def transcribe(audio, language):
-        seen.append((audio, language))
-        return "hey" if audio == short else "안녕"
+    def transcribe(audio, expect_wake_word):
+        seen.append(expect_wake_word)
+        return answers[audio, expect_wake_word]
 
-    monkeypatch.setattr(
-        wake_word, "Microphone", lambda: _Mic([long, short, short[:100]])
-    )
-    assert wait_for_request(transcribe, "hey") == "안녕"
-    assert [language for _, language in seen] == [None, "en", None]
+    monkeypatch.setattr(wake_word, "Microphone", lambda: _Mic(clips))
+    return wait_for_request(transcribe, "hey"), seen
+
+
+def test_only_short_clips_are_expected_to_be_the_wake_word(monkeypatch, chime):
+    short, long = b"s" * 40000, b"l" * 120000
+    answers = {(long, False): "안녕", (short, True): "hey", (b"r", False): "몇 시야?"}
+    text, seen = _scripted(monkeypatch, [long, short, b"r"], answers)
+    assert text == "몇 시야?"
+    assert seen == [False, True, False]
+
+
+def test_short_request_is_transcribed_again_without_the_hint(monkeypatch, chime):
+    answers = {(b"a", True): "hey what see", (b"a", False): "헤이, 몇 시야?"}
+    text, _ = _scripted(monkeypatch, [b"a"], answers)
+    assert text == "몇 시야?"
+
+
+def test_short_clip_only_the_hint_matches_asks_for_the_request(monkeypatch, chime):
+    answers = {
+        (b"a", True): "hey why?",
+        (b"a", False): "해봐",
+        (b"b", False): "안녕",
+    }
+    text, _ = _scripted(monkeypatch, [b"a", b"b"], answers)
+    assert text == "안녕"
+    chime.assert_called_once()
 
 
 def _microphone(chunks):
@@ -210,3 +231,12 @@ def test_microphone_failure_is_retried(monkeypatch):
     wait = Mock(side_effect=[RuntimeError("unplugged"), "안녕"])
     monkeypatch.setattr(wake_word, "wait_for_request", wait)
     assert _voice_chat.read_wake_input(MagicMock(), session, "hey") == "안녕"
+
+
+def test_wake_word_transcription_hints_at_the_word():
+    backend = MagicMock()
+    backend.transcribe.return_value = SimpleNamespace(text=" hey ")
+    assert _voice_chat.transcribe_wake_word(backend, b"wav", "hey") == "hey"
+    backend.transcribe.assert_called_once_with(
+        b"wav", format="wav", language="en", hotwords="hey"
+    )

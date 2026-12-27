@@ -99,7 +99,15 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
             return None
 
         def record(self, seconds):
-            return b"wav", [20.0, 30.0, 900.0 if seconds == 5 else 40.0]
+            return b"wav", [20.0, 30.0, 40.0]
+
+        def utterance(self, **kwargs):
+            return next(clips)
+
+        def clear(self):
+            return None
+
+    clips = iter([b"a", None, b"b", b"c", b"d"])
 
     backend = SimpleNamespace(
         backend_id="faster-whisper",
@@ -122,5 +130,6 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     assert "Voice input error: gone" in result.output
     assert "secret" not in result.output
     assert "Mic A" in result.output
-    assert "quiet 30, speaking 900" in result.output
-    assert "wake word: yes" in result.output
+    assert "Background noise: 30" in result.output
+    assert result.output.count("OK: 'Hey.'") == 4
+    assert "nothing loud enough" in result.output

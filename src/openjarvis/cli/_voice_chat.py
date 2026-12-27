@@ -260,6 +260,19 @@ def record_voice(
         return None
 
 
+def transcribe_wake_word(backend: Any, audio: bytes, wake_word: str) -> str:
+    """Transcribe a short clip that may be just *wake_word*.
+
+    The hint finds a lone "hey" that plain transcription hears as "Okay" or
+    "Pay". The price is waking up for some words that sound alike.
+    """
+    language = "en" if wake_word.isascii() else None
+    result = backend.transcribe(
+        audio, format="wav", language=language, hotwords=wake_word
+    )
+    return result.text.strip()
+
+
 def read_wake_input(
     console: Any, session: VoiceSession, wake_word: str, *, awake: bool = False
 ) -> str | object:
@@ -276,9 +289,11 @@ def read_wake_input(
         )
         return VOICE_EXIT
 
-    def transcribe(audio: bytes, language: Optional[str]) -> str:
+    def transcribe(audio: bytes, expect_wake_word: bool) -> str:
+        if expect_wake_word:
+            return transcribe_wake_word(backend, audio, wake_word)
         result = backend.transcribe(
-            audio, format="wav", language=language or session.get_stt_language()
+            audio, format="wav", language=session.get_stt_language()
         )
         return result.text.strip()
 

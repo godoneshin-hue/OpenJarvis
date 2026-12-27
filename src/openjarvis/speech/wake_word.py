@@ -16,8 +16,8 @@ _SPELLINGS = {
     "hey": ("hey", "hei", "헤이", "해이", "ヘイ", "へい", "嘿"),
 }
 _WAKE_SILENCE_SECONDS = 0.6
-# A clip this short (pre-roll and trailing silence included) is a lone word.
-_LONE_WORD_WAV_BYTES = 2 * 32000
+# A clip this short (pre-roll and trailing silence included) may be a lone word.
+_LONE_WORD_WAV_BYTES = 3 * 32000
 _REQUEST_SILENCE_SECONDS = 1.2
 _REQUEST_START_SECONDS = 6.0
 
@@ -31,7 +31,7 @@ def match_wake_word(text: str, wake_word: str) -> Optional[str]:
 
 
 def wait_for_request(
-    transcribe: Callable[[bytes, Optional[str]], str],
+    transcribe: Callable[[bytes, bool], str],
     wake_word: str,
     *,
     awake: bool = False,
@@ -39,22 +39,23 @@ def wait_for_request(
 ) -> str:
     """Block until the wake word and a request are heard; return the request.
 
-    *transcribe* takes WAV audio and a language, or None for the configured one.
+    *transcribe* takes WAV audio and whether to expect just the wake word. A plain
+    transcription of a single short word is often wrong.
 
     With *awake* the first request needs no wake word. Speech without the wake
     word is discarded.
     """
-    # Language detection is slow and unreliable on a single word: a lone "hey" may
-    # come back in any language.
-    lone_word_language = "en" if wake_word.isascii() else None
     with Microphone() as mic:
         while True:
             if not awake:
                 heard = mic.utterance(silence_seconds=_WAKE_SILENCE_SECONDS)
                 assert heard is not None  # only a start_timeout returns None
-                lone_word = len(heard) <= _LONE_WORD_WAV_BYTES
-                text = transcribe(heard, lone_word_language if lone_word else None)
-                request = match_wake_word(text, wake_word)
+                maybe_lone = len(heard) <= _LONE_WORD_WAV_BYTES
+                request = match_wake_word(transcribe(heard, maybe_lone), wake_word)
+                if request and maybe_lone:
+                    # Right about the wake word, not about the words after it.
+                    text = transcribe(heard, False)
+                    request = match_wake_word(text, wake_word) or ""
                 if request is None:
                     continue
                 if request:
@@ -72,7 +73,7 @@ def wait_for_request(
             )
             if heard is None:
                 continue
-            text = transcribe(heard, None)
+            text = transcribe(heard, False)
             request = match_wake_word(text, wake_word)
             if request is None:
                 request = text

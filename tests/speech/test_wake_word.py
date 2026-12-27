@@ -296,7 +296,7 @@ def test_tone_when_there_is_no_reply_or_it_fails(monkeypatch, reply):
     chime.assert_called_once()
 
 
-def test_play_wav_lead_in_adds_silence(monkeypatch):
+def test_play_wav_surrounds_speech_with_silence(monkeypatch):
     import numpy as np
 
     device = SimpleNamespace(play=Mock(), wait=Mock())
@@ -307,4 +307,19 @@ def test_play_wav_lead_in_adds_silence(monkeypatch):
         SimpleNamespace(read=lambda *a, **k: (np.ones(10, dtype="float32"), 100)),
     )
     voice_io.play_wav(b"", lead_in=0.1)
-    assert device.play.call_args.args[0].tolist() == [0.0] * 10 + [1.0] * 10
+    assert device.play.call_args.args[0].tolist() == (
+        [0.0] * 10 + [1.0] * 10 + [0.0] * 40
+    )
+
+
+@pytest.mark.parametrize(
+    ("backend_id", "expected"), [("faster-whisper", "ko,en"), ("openai", None)]
+)
+def test_language_list_only_reaches_faster_whisper(monkeypatch, backend_id, expected):
+    config = JarvisConfig()
+    config.speech.language = "ko,en"
+    session = _voice_chat.VoiceSession(config)
+    monkeypatch.setattr(
+        session, "get_stt_backend", lambda: SimpleNamespace(backend_id=backend_id)
+    )
+    assert session.get_stt_language() == expected

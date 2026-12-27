@@ -312,3 +312,26 @@ def test_faster_whisper_does_not_retry_other_errors_or_explicit_cuda(device, mes
             backend.transcribe(b"audio")
     assert loader.call_count == 1
     assert backend.last_error() == message
+
+
+@pytest.mark.parametrize(
+    ("detected", "expected"),
+    [
+        ([("ja", 0.6), ("ko", 0.3)], "ko"),
+        ([("en", 0.9), ("ko", 0.05)], "en"),
+        ([("ru", 0.9), ("en", 0.05)], "ko"),
+    ],
+)
+def test_language_list_favors_the_first(monkeypatch, detected, expected):
+    import sys
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(decode_audio=lambda path: "samples")
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake)
+    model = _mock_model()
+    model.detect_language.return_value = (*detected[0], detected)
+    with patch("openjarvis.speech.faster_whisper.WhisperModel", return_value=model):
+        backend = FasterWhisperBackend(model_size="base", device="cpu")
+        backend.transcribe(b"audio", language="ko, en,ja")
+
+    assert model.transcribe.call_args.kwargs == {"language": expected}

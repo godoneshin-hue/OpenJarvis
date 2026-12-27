@@ -169,7 +169,11 @@ class VoiceSession:
         from openjarvis.core.config import load_config
 
         config = self._config if self._config is not None else load_config()
-        return (getattr(config.speech, "language", "") or "").strip() or None
+        language = (getattr(config.speech, "language", "") or "").strip()
+        backend_id = getattr(self.get_stt_backend(), "backend_id", "")
+        if "," in language and backend_id != "faster-whisper":
+            return None  # other backends take one language or detect it
+        return language or None
 
     def get_tts_backend(self) -> Any:
         """Return a cached healthy TTS backend, falling through once per key."""

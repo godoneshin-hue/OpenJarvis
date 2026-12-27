@@ -23,6 +23,25 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# How sure detection must be to leave the first configured language. Whisper
+# takes many short Korean clips for Japanese or English, but rarely this surely.
+_OTHER_LANGUAGE_MIN_PROBABILITY = 0.75
+
+
+def _pick_language(model: WhisperModel, path: str, languages: list[str]) -> str:
+    """Choose among *languages*, favoring the first one."""
+    main, *others = languages
+    if not others:
+        return main
+    from faster_whisper import decode_audio
+
+    _, _, detected = model.detect_language(audio=decode_audio(path))
+    probability = dict(detected)
+    other = max(others, key=lambda lang: probability.get(lang, 0.0))
+    if probability.get(other, 0.0) >= _OTHER_LANGUAGE_MIN_PROBABILITY:
+        return other
+    return main
+
 
 @SpeechRegistry.register("faster-whisper")
 class FasterWhisperBackend(SpeechBackend):
@@ -105,7 +124,12 @@ class FasterWhisperBackend(SpeechBackend):
         language: Optional[str] = None,
         hotwords: Optional[str] = None,
     ) -> TranscriptionResult:
-        """Transcribe audio bytes using Faster-Whisper."""
+        """Transcribe audio bytes using Faster-Whisper.
+
+        *language* may list several codes, most used first: ``"ko,en,ja"``.
+        """
+        languages = [code.strip() for code in (language or "").split(",")]
+        languages = [code for code in languages if code]
         try:
             model = self._ensure_model()
 
@@ -121,8 +145,8 @@ class FasterWhisperBackend(SpeechBackend):
 
                 def transcribe_file(model):
                     kwargs: dict = {}
-                    if language:
-                        kwargs["language"] = language
+                    if languages:
+                        kwargs["language"] = _pick_language(model, tmp.name, languages)
                     # Older Faster-Whisper releases lack this keyword.
                     if (
                         hotwords

@@ -18,6 +18,9 @@ _SILENCE_SECONDS = 1.5  # seconds of silence before auto-stop
 _STARTUP_SILENCE_SECONDS = 5.0  # give up early if speech never begins
 _MAX_RECORD_SECONDS = 30  # safety ceiling
 _PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
+# Closing the output can drop what is still in the driver's buffer, so speech is
+# followed by silence that may get lost instead of the last syllable.
+_PLAYBACK_TAIL_SECONDS = 0.4
 _MIN_SPEECH_CHUNKS = 3  # ~0.2 s; anything shorter is a click or a bump
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
@@ -223,7 +226,8 @@ def play_chime() -> None:
     # Sleeping speakers swallow the first moments of playback, which used to be
     # the whole chime.
     lead_in = np.zeros(int(rate * 0.25))
-    sd.play(np.concatenate([lead_in, *notes]).astype("float32"), rate)
+    tail = np.zeros(int(rate * _PLAYBACK_TAIL_SECONDS))
+    sd.play(np.concatenate([lead_in, *notes, tail]).astype("float32"), rate)
     sd.wait()
 
 
@@ -262,9 +266,12 @@ def play_wav(
         )
         sr = sample_rate
 
-    if lead_in:
-        silence = np.zeros((int(sr * lead_in), *data.shape[1:]), dtype="float32")
-        data = np.concatenate([silence, data])
+    data = np.asarray(data, dtype="float32")
+    before, after = (
+        np.zeros((int(sr * seconds), *data.shape[1:]), dtype="float32")
+        for seconds in (lead_in, _PLAYBACK_TAIL_SECONDS)
+    )
+    data = np.concatenate([before, data, after])
     sd.play(data, sr)
     if stop is None:
         sd.wait()

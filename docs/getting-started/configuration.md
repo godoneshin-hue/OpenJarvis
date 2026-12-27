@@ -1189,6 +1189,18 @@ Manage voices**. `voice_id` is optional: part of a voice name such as `Zira`.
 `voice_speed` sets the pace: `1.0` is normal, `1.3` is 30% faster. On Windows,
 press ++tab++ while a reply is spoken to cut it off and talk right away.
 
+For speech input in several languages, list them in `[speech]` with the one you
+use most first, and prefer the `small` model over `base`:
+
+```toml
+[speech]
+model = "small"
+language = "ko,en,ja"
+```
+
+Another language than the first is used only when it is clearly recognized.
+Lists work with Faster-Whisper only.
+
 ### Hands-free wake word
 
 `jarvis listen start` keeps listening in the background after the terminal is

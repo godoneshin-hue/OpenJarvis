@@ -282,11 +282,14 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "knowledge_sql": [Capability.MEMORY_READ],
     "list_scheduled_tasks": [Capability.SCHEDULE_CREATE],
     "llm": [Capability.NETWORK_FETCH],
+    "media_control": [Capability.SYSTEM_ADMIN],
     "memory_index": [Capability.MEMORY_WRITE],
     "memory_manage": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "memory_retrieve": [Capability.MEMORY_READ],
     "memory_search": [Capability.MEMORY_READ],
     "memory_store": [Capability.MEMORY_WRITE],
+    "open_app": [Capability.SYSTEM_ADMIN],
+    "open_website": [Capability.NETWORK_FETCH],
     "pause_scheduled_task": [Capability.SCHEDULE_CREATE],
     "pdf_extract": [Capability.FILE_READ],
     "queue_action": [Capability.MEMORY_WRITE],
@@ -302,6 +305,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "think": [],
     "user_profile_manage": [Capability.FILE_READ, Capability.FILE_WRITE],
     "web_search": [Capability.NETWORK_FETCH],
+    "write_note": [Capability.FILE_WRITE],
 }
 
 _SAFE_BUILTIN_PROVENANCE = {

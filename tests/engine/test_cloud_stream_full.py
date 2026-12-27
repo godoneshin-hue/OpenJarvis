@@ -806,3 +806,28 @@ async def test_stream_full_routes_to_openai():
     mock_client.chat.completions.create.assert_called_once()
     assert result[0].content == "hi"
     assert result[1].finish_reason == "stop"
+
+
+def test_generate_google_keeps_each_calls_signature() -> None:
+    """Two calls to one function must not share an ID, or one loses its signature."""
+    pytest.importorskip("google.genai")
+
+    def response(signature: bytes) -> SimpleNamespace:
+        part = SimpleNamespace(
+            function_call=SimpleNamespace(name="open", args={}),
+            thought_signature=signature,
+        )
+        candidate = SimpleNamespace(content=SimpleNamespace(parts=[part]))
+        return SimpleNamespace(candidates=[candidate], text="", usage_metadata=None)
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = [response(b"a"), response(b"b")]
+    engine = _make_cloud_engine(google_client=client)
+    engine._thought_sigs = {}
+    ids = [
+        engine.generate([Message(role=Role.USER, content="x")], model="gemini-x")[
+            "tool_calls"
+        ][0]["id"]
+        for _ in range(2)
+    ]
+    assert [engine._thought_sigs[i] for i in ids] == [b"a", b"b"]

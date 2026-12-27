@@ -985,7 +985,9 @@ class CloudEngine(InferenceEngine):
                     fc = part.function_call
                     fc_args = dict(fc.args) if hasattr(fc.args, "items") else {}
                     tc_dict: Dict[str, Any] = {
-                        "id": f"google_{fc.name}",
+                        # Unique, so a second call to the same function does not
+                        # replace the first one's saved signature.
+                        "id": f"google_{fc.name}_{uuid.uuid4().hex}",
                         "name": fc.name,
                         "arguments": json.dumps(fc_args),
                     }

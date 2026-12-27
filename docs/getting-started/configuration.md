@@ -1215,6 +1215,10 @@ gemini-3.5-flash-lite` with `GEMINI_API_KEY` and the `inference-google` extra. Y
 transcribed requests, the conversation, and remembered facts are then sent to that
 provider; audio is not.
 
+`jarvis listen start` lets the assistant search the web, open apps and websites,
+control sound, and write notes. Choose others with `--tools`, or `--tools none` for
+conversation only.
+
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.
 

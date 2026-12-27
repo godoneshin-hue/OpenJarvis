@@ -13,13 +13,16 @@ import psutil
 from rich.console import Console
 from rich.markup import escape
 
-from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.cli._tool_names import resolve_tool_names
+from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 
 _STATE_FILE = DEFAULT_CONFIG_DIR / "listener.json"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
 # The first start downloads the speech recognition model.
 _START_TIMEOUT_SECONDS = 300
+# None of these runs a command or deletes anything: nobody can confirm it here.
+_DEFAULT_TOOLS = "web_search,open_app,open_website,media_control,write_note,calculator"
 
 
 def mark_ready() -> None:
@@ -63,12 +66,21 @@ def listen() -> None:
 @click.option("-m", "--model", default=None, help="Model id.")
 @click.option("--num-ctx", type=int, default=None, help="Context window (tokens).")
 @click.option("--num-gpu", type=int, default=None, help="GPU layers (0=CPU).")
+@click.option(
+    "--tools",
+    default=None,
+    help=(
+        "Comma-separated tools it may use; 'none' only talks. Default: the tools in "
+        f"your config, else {_DEFAULT_TOOLS}."
+    ),
+)
 def start(
     wake_word: str,
     engine: str,
     model: str | None,
     num_ctx: int | None,
     num_gpu: int | None,
+    tools: str | None,
 ) -> None:
     """Start listening in the background."""
     console = Console(stderr=True)
@@ -85,6 +97,16 @@ def start(
     ):
         if value is not None:
             cmd += [flag, str(value)]
+
+    if tools != "none":
+        config = load_config()
+        names = resolve_tool_names(
+            tools, config.tools.enabled, config.agent.tools, _DEFAULT_TOOLS
+        )
+        agent = config.agent.default_agent
+        # The default "simple" agent cannot use tools.
+        agent = "orchestrator" if agent in ("", "none", "simple") else agent
+        cmd += ["--agent", agent, "--tools", ",".join(names)]
 
     spawn_kwargs: dict = {}
     if sys.platform == "win32":

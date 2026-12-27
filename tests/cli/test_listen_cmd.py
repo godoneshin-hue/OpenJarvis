@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from openjarvis.cli import listen_cmd
 from openjarvis.cli.listen_cmd import listen
+from openjarvis.core.config import JarvisConfig
 
 READY = (
     "import json, os, psutil, sys, time\n"
@@ -28,6 +29,13 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(listen_cmd, "_STATE_FILE", tmp_path / "listener.json")
     monkeypatch.setattr(listen_cmd, "_LOG_FILE", tmp_path / "listener.log")
     return tmp_path / "listener.json"
+
+
+@pytest.fixture(autouse=True)
+def config(monkeypatch):
+    config = JarvisConfig()
+    monkeypatch.setattr(listen_cmd, "load_config", lambda: config)
+    return config
 
 
 def _fake_listener(monkeypatch, *argv):
@@ -52,6 +60,7 @@ def test_start_status_stop(state, monkeypatch):
         assert commands[0][3:] == [
             *("chat", "--wake-word", "hey", "--engine", "ollama"),
             *("--skip-runtime-panel", "--num-gpu", "0"),
+            *("--agent", "orchestrator", "--tools", listen_cmd._DEFAULT_TOOLS),
         ]
         assert str(process.pid) in run(listen, ["status"]).output
         assert "Already listening" in run(listen, ["start"]).output
@@ -136,3 +145,36 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     assert result.output.count("OK: 'Hey.'") == 4
     assert "nothing loud enough" in result.output
     assert chimes == [1]
+
+
+@pytest.mark.parametrize(
+    ("args", "enabled", "agent", "expected"),
+    [
+        (["--tools", "none"], "", "simple", []),
+        ([], "think", "simple", ["--agent", "orchestrator", "--tools", "think"]),
+        (
+            ["--tools", "calculator"],
+            "think",
+            "native_react",
+            ["--agent", "native_react", "--tools", "calculator"],
+        ),
+    ],
+)
+def test_start_picks_tools(state, monkeypatch, config, args, enabled, agent, expected):
+    config.tools.enabled = enabled
+    config.agent.default_agent = agent
+    commands = _fake_listener(monkeypatch, "raise SystemExit(1)")
+    CliRunner().invoke(listen, ["start", *args])
+    assert commands[0][9:] == expected
+
+
+def test_default_tools_exist():
+    from openjarvis.tools import calculator, desktop, web_search
+
+    defined = {
+        cls.tool_id
+        for module in (calculator, desktop, web_search)
+        for cls in vars(module).values()
+        if isinstance(cls, type) and hasattr(cls, "tool_id")
+    }
+    assert set(listen_cmd._DEFAULT_TOOLS.split(",")) <= defined

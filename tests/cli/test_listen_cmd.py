@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
+from types import ModuleType
+from unittest.mock import MagicMock
 
 import psutil
 import pytest
@@ -178,3 +181,89 @@ def test_default_tools_exist():
         if isinstance(cls, type) and hasattr(cls, "tool_id")
     }
     assert set(listen_cmd._DEFAULT_TOOLS.split(",")) <= defined
+
+
+KEY = "AQ." + "a1_-" * 12
+
+
+class FakeRegistry(ModuleType):
+    HKEY_CURRENT_USER = KEY_READ = KEY_WRITE = REG_SZ = 1
+
+    def __init__(self, values):
+        super().__init__("winreg")
+        self.values = values
+
+    def OpenKey(self, *args):
+        return nullcontext(self.values)
+
+    def QueryValueEx(self, values, name):
+        if name not in values:
+            raise FileNotFoundError(name)
+        return values[name], 1
+
+    def SetValueEx(self, values, name, _, kind, value):
+        values[name] = value
+
+    def QueryInfoKey(self, values):
+        return 0, len(values), 0
+
+    def EnumValue(self, values, index):
+        return list(values.items())[index]
+
+    def DeleteValue(self, values, name):
+        del values[name]
+
+
+@pytest.fixture
+def registry(monkeypatch):
+    registry = FakeRegistry({"Path": "C:\\x", KEY: KEY})
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(listen_cmd.sys, "platform", "win32")
+    return registry.values
+
+
+def _gemini(monkeypatch, copied, error=None):
+    client = MagicMock()
+    client.return_value.models.generate_content.side_effect = error
+    genai = ModuleType("google.genai")
+    genai.Client = client
+    google = ModuleType("google")
+    google.genai = genai
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.genai", genai)
+    monkeypatch.setattr(listen_cmd, "_clipboard_text", lambda: copied)
+    return CliRunner().invoke(listen, ["gemini"], input="\n")
+
+
+def test_gemini_saves_a_working_key_and_cleans_up(registry, monkeypatch):
+    result = _gemini(monkeypatch, f" {KEY}\r\n")
+    assert result.exit_code == 0, result.output
+    assert registry == {"Path": "C:\\x", "GEMINI_API_KEY": KEY}
+    assert KEY not in result.output
+    assert listen_cmd._saved_gemini_key() == KEY
+
+
+@pytest.mark.parametrize(
+    ("copied", "error"),
+    [("jarvis listen gemini", None), (KEY, RuntimeError(f"bad key {KEY}"))],
+)
+def test_gemini_does_not_save_a_bad_key(registry, monkeypatch, copied, error):
+    before = dict(registry)
+    result = _gemini(monkeypatch, copied, error)
+    assert result.exit_code == 1
+    assert KEY not in result.output
+    assert registry == before
+
+
+def test_gemini_says_why_the_library_does_not_load(registry, monkeypatch):
+    monkeypatch.setitem(sys.modules, "google", None)
+    result = CliRunner().invoke(listen, ["gemini"])
+    assert result.exit_code == 1
+    assert "does not load" in result.output
+
+
+def test_start_uses_the_saved_key(state, monkeypatch):
+    monkeypatch.setattr(listen_cmd, "_saved_gemini_key", lambda: KEY)
+    script = "import os; print(len(os.environ['GEMINI_API_KEY'])); raise SystemExit(1)"
+    _fake_listener(monkeypatch, script)
+    assert str(len(KEY)) in CliRunner().invoke(listen, ["start"]).output

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+from typing import Any
 
 import click
 import psutil
@@ -19,6 +21,8 @@ from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 _STATE_FILE = DEFAULT_CONFIG_DIR / "listener.json"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
+_GEMINI_VARIABLE = "GEMINI_API_KEY"
+_GEMINI_KEY = re.compile(r"(?:AQ\.|AIza)[\w.\-]{20,}")
 # The first start downloads the speech recognition model.
 _START_TIMEOUT_SECONDS = 300
 # None of these runs a command or deletes anything. Sending a message asks first.
@@ -50,6 +54,54 @@ def _running() -> psutil.Process | None:
     except (OSError, ValueError, KeyError, TypeError, psutil.Error):
         pass
     return None
+
+
+def _environment_key(write: bool = False) -> Any:
+    """Open the Windows registry key that holds the user's variables."""
+    import winreg
+
+    access = winreg.KEY_READ | (winreg.KEY_WRITE if write else 0)
+    return winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, access)
+
+
+def _saved_gemini_key() -> str:
+    """Return the saved key, which this terminal may be too old to have."""
+    if sys.platform != "win32":
+        return ""
+    import winreg
+
+    try:
+        with _environment_key() as environment:
+            return str(winreg.QueryValueEx(environment, _GEMINI_VARIABLE)[0])
+    except OSError:
+        return ""
+
+
+def _save_gemini_key(key: str) -> int:
+    """Save *key*; return how many variables named after a key were removed.
+
+    Such a variable is a key that was typed in place of the variable's name.
+    """
+    import winreg
+
+    with _environment_key(write=True) as environment:
+        winreg.SetValueEx(environment, _GEMINI_VARIABLE, 0, winreg.REG_SZ, key)
+        count = winreg.QueryInfoKey(environment)[1]
+        names = [winreg.EnumValue(environment, i)[0] for i in range(count)]
+        misnamed = [name for name in names if _GEMINI_KEY.fullmatch(name)]
+        for name in misnamed:
+            winreg.DeleteValue(environment, name)
+    return len(misnamed)
+
+
+def _clipboard_text() -> str:
+    import win32clipboard
+
+    win32clipboard.OpenClipboard()
+    try:
+        return str(win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT))
+    finally:
+        win32clipboard.CloseClipboard()
 
 
 @click.group()
@@ -111,6 +163,10 @@ def start(
         agent = "orchestrator" if agent in ("", "none", "simple") else agent
         cmd += ["--agent", agent, "--tools", ",".join(names)]
 
+    environment = {**os.environ, _LISTENER_ENV: "1", "PYTHONIOENCODING": "utf-8"}
+    if saved_key := _saved_gemini_key():
+        environment[_GEMINI_VARIABLE] = saved_key
+
     spawn_kwargs: dict = {}
     if sys.platform == "win32":
         # A hidden console of its own; see `jarvis start` for why not DETACHED.
@@ -130,7 +186,7 @@ def start(
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
-            env={**os.environ, _LISTENER_ENV: "1", "PYTHONIOENCODING": "utf-8"},
+            env=environment,
         )
         try:
             process = subprocess.Popen(cmd, **spawn_kwargs)
@@ -156,6 +212,49 @@ def start(
     console.print(
         f"[green]Listening.[/green] Say {escape(repr(wake_word))}. "
         "You can close this window. Stop: jarvis listen stop"
+    )
+
+
+@listen.command()
+@click.option("-m", "--model", default="gemini-3.5-flash-lite", show_default=True)
+def gemini(model: str) -> None:
+    """Save a Gemini API key from the clipboard, after trying it (Windows)."""
+    console = Console(stderr=True)
+    if sys.platform != "win32":
+        raise click.ClickException(f"Set {_GEMINI_VARIABLE} in your shell instead.")
+    try:
+        from google import genai
+    except ImportError as exc:
+        raise click.ClickException(
+            f"Google's library does not load: {exc}\n"
+            "Install it with: uv sync --extra desktop --extra inference-google"
+        ) from None
+
+    # Never shown or typed, so it cannot end up in the terminal's history.
+    console.print("1. Copy your Gemini API key in the browser.")
+    console.print("2. Come back here and press Enter. Do not paste anything.")
+    input()
+    try:
+        key = _clipboard_text().strip()
+    except Exception:  # pywin32 raises its own types; empty or busy clipboard
+        key = ""
+    if not _GEMINI_KEY.fullmatch(key):
+        raise click.ClickException(
+            "The copied text is not a Gemini API key. Copy the key and try again."
+        )
+    console.print("Trying the key…")
+    try:
+        client = genai.Client(api_key=key)  # it closes once unreferenced
+        client.models.generate_content(model=model, contents="Hi")
+    except Exception as exc:
+        reason = str(exc).replace(key, "***")
+        raise click.ClickException(f"Google did not accept it: {reason}") from None
+    removed = _save_gemini_key(key)
+    if removed:
+        console.print(f"Removed {removed} variable(s) that had a key as their name.")
+    console.print(
+        "[green]The key works and is saved.[/green] Start with: "
+        f"jarvis listen start --engine cloud --model {escape(model)}"
     )
 
 

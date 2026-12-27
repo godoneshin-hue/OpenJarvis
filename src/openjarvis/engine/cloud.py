@@ -452,8 +452,12 @@ class CloudEngine(InferenceEngine):
                 from google import genai
 
                 self._google_client = genai.Client(api_key=gemini_key)
-            except ImportError:
-                pass
+            except ImportError as exc:
+                logger.warning(
+                    "A Gemini API key is set, but Google's library does not load"
+                    " (%s). Install it with: uv sync --extra inference-google",
+                    exc,
+                )
         openrouter_key = os.environ.get("OPENROUTER_API_KEY")
         if openrouter_key:
             try:

@@ -1197,6 +1197,9 @@ time is it". Change the word with `--wake-word`. Use `jarvis listen status` and
 `jarvis listen stop` to check on it and to release the microphone. It does not
 start by itself after a reboot.
 
+To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
+`[speech]`.
+
 If it does not react, run `jarvis listen test` to see what the microphone picks up
 and how each "hey" is understood. A longer wake word is recognized more reliably.
 

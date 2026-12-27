@@ -38,11 +38,14 @@ def wait_for_request(
     *,
     awake: bool = False,
     on_wake: Callable[[], None] = lambda: None,
+    acknowledge: Optional[Callable[[], None]] = None,
 ) -> str:
     """Block until the wake word and a request are heard; return the request.
 
     *transcribe* takes WAV audio and whether to expect just the wake word. A plain
     transcription of a single short word is often wrong.
+
+    *acknowledge* tells the user to speak; a tone by default.
 
     With *awake* the first request needs no wake word. Speech without the wake
     word is discarded.
@@ -65,9 +68,9 @@ def wait_for_request(
             awake = False
             on_wake()
             # Someone who kept talking while the wake word was transcribed must
-            # not lose words to the chime.
+            # not lose words to the answer.
             if not mic.speech_pending():
-                play_chime()
+                (acknowledge or play_chime)()
                 mic.clear()
             heard = mic.utterance(
                 silence_seconds=_REQUEST_SILENCE_SECONDS,

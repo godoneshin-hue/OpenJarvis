@@ -1642,6 +1642,8 @@ class SpeechConfig:
     tts_backend: str = "kokoro"
     voice_id: str = "bm_george"
     voice_speed: float = 1.0
+    # Spoken when the wake word is heard, e.g. "Yes?". Empty plays a tone.
+    wake_reply: str = ""
 
 
 @dataclass(slots=True)

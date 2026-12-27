@@ -165,7 +165,7 @@ def test(wake_word: str) -> None:
     import sounddevice as sd
 
     from openjarvis.cli._voice_chat import VoiceSession, transcribe_wake_word
-    from openjarvis.speech.voice_io import _SILENCE_THRESHOLD, Microphone, play_chime
+    from openjarvis.speech.voice_io import _SILENCE_THRESHOLD, Microphone
     from openjarvis.speech.wake_word import _WAKE_SILENCE_SECONDS, match_wake_word
 
     process = _running()
@@ -176,7 +176,8 @@ def test(wake_word: str) -> None:
         for line in [ln for ln in log.splitlines() if "rror" in ln][-5:]:
             click.echo(f"   log: {line}")
 
-    backend = VoiceSession().get_stt_backend()
+    session = VoiceSession()
+    backend = session.get_stt_backend()
     if getattr(backend, "backend_id", "") != "faster-whisper":
         raise click.ClickException("Local speech recognition is not available")
     backend.health()  # load the model before asking the user to speak
@@ -208,8 +209,8 @@ def test(wake_word: str) -> None:
                 )
                 mic.clear()
             speaker = sd.query_devices(kind="output")["name"]
-            click.echo(f"5. Playing the tone on: {speaker}")
-            play_chime()
+            click.echo(f"5. Answering on: {speaker}")
+            session.acknowledge_wake()
     except Exception as exc:
         raise click.ClickException(f"Audio: {exc}") from exc
 

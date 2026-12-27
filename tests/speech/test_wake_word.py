@@ -172,7 +172,7 @@ def _microphone(chunks):
 
 
 def test_utterance_keeps_pre_roll_and_stops_on_silence():
-    mic = _microphone([QUIET] * 50 + [LOUD] * 3 + [QUIET] * 20 + [LOUD])
+    mic = _microphone([QUIET] * 50 + [LOUD] * 3 + [QUIET] * 20 + [LOUD] * 3)
     audio = mic.utterance(silence_seconds=0.5)
     with wave.open(io.BytesIO(audio)) as wav:
         # 5 pre-roll + 3 loud + 8 quiet chunks
@@ -260,3 +260,51 @@ def test_wake_word_transcription_hints_at_the_word():
     backend.transcribe.assert_called_once_with(
         b"wav", format="wav", language="en", hotwords="hey"
     )
+
+
+def test_wake_reply_is_synthesized_once_and_spoken(monkeypatch):
+    config = JarvisConfig()
+    config.speech.wake_reply = "Yes, miss"
+    session = _voice_chat.VoiceSession(config)
+    backend = MagicMock(backend_id="windows")
+    backend.synthesize.return_value = SimpleNamespace(audio=b"yes", sample_rate=16000)
+    monkeypatch.setattr(session, "get_tts_backend", lambda: backend)
+    play, chime = Mock(), Mock()
+    monkeypatch.setattr(voice_io, "play_wav", play)
+    monkeypatch.setattr(voice_io, "play_chime", chime)
+
+    session.acknowledge_wake()
+    session.acknowledge_wake()
+
+    assert backend.synthesize.call_args.args == ("Yes, miss",)
+    assert backend.synthesize.call_count == 1
+    assert [call.args for call in play.call_args_list] == [(b"yes",)] * 2
+    chime.assert_not_called()
+
+
+@pytest.mark.parametrize("reply", ["", "Yes, miss"])
+def test_tone_when_there_is_no_reply_or_it_fails(monkeypatch, reply):
+    config = JarvisConfig()
+    config.speech.wake_reply = reply
+    session = _voice_chat.VoiceSession(config)
+    backend = MagicMock(backend_id="windows")
+    backend.synthesize.side_effect = RuntimeError("no voice")
+    monkeypatch.setattr(session, "get_tts_backend", lambda: backend)
+    chime = Mock()
+    monkeypatch.setattr(voice_io, "play_chime", chime)
+    session.acknowledge_wake()
+    chime.assert_called_once()
+
+
+def test_play_wav_lead_in_adds_silence(monkeypatch):
+    import numpy as np
+
+    device = SimpleNamespace(play=Mock(), wait=Mock())
+    monkeypatch.setitem(sys.modules, "sounddevice", device)
+    monkeypatch.setitem(
+        sys.modules,
+        "soundfile",
+        SimpleNamespace(read=lambda *a, **k: (np.ones(10, dtype="float32"), 100)),
+    )
+    voice_io.play_wav(b"", lead_in=0.1)
+    assert device.play.call_args.args[0].tolist() == [0.0] * 10 + [1.0] * 10

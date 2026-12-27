@@ -18,6 +18,7 @@ _SILENCE_SECONDS = 1.5  # seconds of silence before auto-stop
 _STARTUP_SILENCE_SECONDS = 5.0  # give up early if speech never begins
 _MAX_RECORD_SECONDS = 30  # safety ceiling
 _PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
+_MIN_SPEECH_CHUNKS = 3  # ~0.2 s; anything shorter is a click or a bump
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
 
@@ -137,7 +138,8 @@ class Microphone:
 
     def speech_pending(self) -> bool:
         """Whether audio that was not used yet contains speech."""
-        return any(_rms(c) > self._threshold for c in list(self._chunks.queue))
+        loud = sum(_rms(c) > self._threshold for c in list(self._chunks.queue))
+        return loud >= _MIN_SPEECH_CHUNKS
 
     def utterance(
         self,
@@ -229,12 +231,13 @@ def play_wav(
     audio: bytes,
     sample_rate: int = 24000,
     stop: Optional[threading.Event] = None,
+    lead_in: float = 0.0,
 ) -> None:
     """Play raw WAV bytes through the default output device.
 
     If the bytes are a valid WAV file, sample rate is read from the header;
     otherwise ``sample_rate`` is used as a fallback. Setting *stop* ends playback
-    early.
+    early. *lead_in* seconds of silence give a sleeping speaker time to wake up.
     """
     try:
         import numpy as np
@@ -259,6 +262,9 @@ def play_wav(
         )
         sr = sample_rate
 
+    if lead_in:
+        silence = np.zeros((int(sr * lead_in), *data.shape[1:]), dtype="float32")
+        data = np.concatenate([silence, data])
     sd.play(data, sr)
     if stop is None:
         sd.wait()

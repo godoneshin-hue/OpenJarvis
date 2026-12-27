@@ -65,6 +65,7 @@ class VoiceSession:
         self._tts_attempted: set[str] = set()
         self._voice_prefs: tuple[str, str, float] | None = None
         self._voice_warned: set[str] = set()
+        self._wake_reply: Any = None
         # Held while a backend is resolved or warmed up, so a turn that starts
         # mid warm-up waits for the loaded model instead of loading a second copy.
         self._stt_lock = threading.RLock()
@@ -121,6 +122,35 @@ class VoiceSession:
                     self._synthesize(backend, "Ok.", self.synth_kwargs_for(backend))
             except Exception:
                 logger.debug("TTS warm-up failed", exc_info=True)
+
+    def wake_reply(self) -> Any:
+        """Return the synthesized ``speech.wake_reply``, or None to play a tone."""
+        if self._wake_reply is None:
+            from openjarvis.core.config import load_config
+
+            config = self._config if self._config is not None else load_config()
+            text = (getattr(config.speech, "wake_reply", "") or "").strip()
+            backend = self.get_tts_backend() if text else None
+            if backend is None:
+                return None
+            self._wake_reply = self._synthesize(
+                backend, text, self.synth_kwargs_for(backend)
+            )
+        return self._wake_reply
+
+    def acknowledge_wake(self) -> None:
+        """Answer the wake word with the configured reply, or with a tone."""
+        from openjarvis.speech.voice_io import play_chime, play_wav
+
+        try:
+            reply = self.wake_reply()
+        except Exception:
+            logger.warning("Could not speak the wake reply", exc_info=True)
+            reply = None
+        if reply is None:
+            play_chime()
+        else:
+            play_wav(reply.audio, sample_rate=reply.sample_rate, lead_in=0.15)
 
     def get_stt_backend(self) -> Any:
         """Resolve and health-check STT once, then reuse the loaded backend."""
@@ -306,6 +336,7 @@ def read_wake_input(
                 wake_word,
                 awake=awake,
                 on_wake=lambda: console.print("[dim cyan]Listening…[/dim cyan]"),
+                acknowledge=session.acknowledge_wake,
             )
         except KeyboardInterrupt:
             return VOICE_EXIT

@@ -458,6 +458,10 @@ def chat(
 
         assert voice_session is not None
         voice_session.load_models()
+        try:
+            voice_session.wake_reply()  # synthesized once, so it plays instantly
+        except Exception:
+            logger.warning("Could not prepare the wake reply", exc_info=True)
         mark_ready()
 
     # Set when the user cut a reply off: listen again without key or wake word.

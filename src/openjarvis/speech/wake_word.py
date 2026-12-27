@@ -44,6 +44,7 @@ def wait_for_request(
     wake_word: str,
     *,
     awake: bool = False,
+    on_sleep: Callable[[], None] = lambda: None,
     on_wake: Callable[[], None] = lambda: None,
     acknowledge: Optional[Callable[[], None]] = None,
     on_request: Callable[[], None] = lambda: None,
@@ -54,6 +55,9 @@ def wait_for_request(
 
     *transcribe* takes WAV audio and whether to expect just the wake word. A plain
     transcription of a single short word is often wrong.
+
+    *on_sleep* and *on_wake* are called when it starts to wait for the wake word
+    and when it hears it.
 
     *acknowledge* tells the user to speak; a tone by default. *on_request* is
     called when the request came in the same breath as the wake word.
@@ -69,6 +73,7 @@ def wait_for_request(
         while True:
             if not awake:
                 missed = False
+                on_sleep()
                 heard = mic.utterance(silence_seconds=_WAKE_SILENCE_SECONDS)
                 assert heard is not None  # only a start_timeout returns None
                 maybe_lone = len(heard) <= _LONE_WORD_WAV_BYTES

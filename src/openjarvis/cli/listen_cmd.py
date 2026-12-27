@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import click
@@ -296,6 +297,8 @@ def gemini(model: str) -> None:
 @listen.command()
 def stop() -> None:
     """Stop listening and release the microphone."""
+    from openjarvis.speech import character
+
     console = Console(stderr=True)
     process = _running()
     if process is None:
@@ -307,7 +310,72 @@ def stop() -> None:
     except psutil.TimeoutExpired:
         process.kill()
     _STATE_FILE.unlink(missing_ok=True)
+    character.restore()  # the stopped process had no chance to
     console.print("[green]Stopped listening.[/green]")
+
+
+_PICTURE_TITLES = {
+    "idle": "while it waits to be called",
+    "listening": "when you call it and it listens",
+    "thinking": "while it thinks",
+    "speaking": "while it speaks",
+}
+
+
+def _pick_picture(title: str) -> str:
+    """Return the file chosen in a dialog, or an empty string."""
+    import win32con
+    import win32gui
+
+    from openjarvis.speech import character
+
+    types = ";".join(f"*{suffix}" for suffix in character.PICTURE_TYPES)
+    try:
+        path, _, _ = win32gui.GetOpenFileNameW(
+            # Owned by the terminal, so it does not open behind it.
+            hwndOwner=win32gui.GetForegroundWindow(),
+            Filter=f"Pictures\0{types}\0",
+            Title=title,
+            Flags=win32con.OFN_FILEMUSTEXIST
+            | win32con.OFN_NOCHANGEDIR
+            | win32con.OFN_EXPLORER,
+        )
+    except win32gui.error as exc:
+        if exc.winerror == 0:  # cancelled
+            return ""
+        raise click.ClickException(f"Could not open the window: {exc}") from None
+    return path
+
+
+@listen.command()
+@click.option("--off", is_flag=True, help="Forget the pictures.")
+def pictures(off: bool) -> None:
+    """Choose wallpapers that show what the assistant is doing (Windows)."""
+    from openjarvis.speech import character
+
+    if sys.platform != "win32":
+        raise click.ClickException("This works on Windows only.")
+    if off:
+        for state in character.STATES:
+            character.forget(state)
+        character.restore()
+        click.echo("Your own wallpaper is back.")
+        return
+    click.echo("Choose a picture in each window. Cancel to skip one.")
+    chosen = 0
+    for number, (state, when) in enumerate(_PICTURE_TITLES.items(), 1):
+        title = f"{number}/{len(_PICTURE_TITLES)}: Picture {when}"
+        click.echo(title)
+        if not (path := _pick_picture(title)):
+            click.echo("   skipped")
+            continue
+        try:
+            character.choose(state, Path(path))
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from None
+        chosen += 1
+        click.echo(f"   {Path(path).name}")
+    click.echo(f"Saved {chosen} picture(s). They show while it is listening.")
 
 
 @listen.command()

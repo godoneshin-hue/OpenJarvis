@@ -411,6 +411,7 @@ def read_wake_input(
     console: Any, session: VoiceSession, wake_word: str, *, awake: bool = False
 ) -> str | object:
     """Wait hands-free for *wake_word* and return the request spoken after it."""
+    from openjarvis.speech import character
     from openjarvis.speech.wake_word import wait_for_request
 
     backend = session.get_stt_backend()
@@ -431,9 +432,14 @@ def read_wake_input(
         )
         return result.text.strip()
 
+    def wake() -> None:
+        character.show("listening")
+        console.print("[dim cyan]Listening…[/dim cyan]")
+
     def ask_again() -> None:
         language = (session.get_stt_language() or "en").split(",")[0].strip()
         speak(_ASK_AGAIN.get(language, _ASK_AGAIN["en"]), console, session)
+        character.show("listening")
 
     if not awake:
         console.print(f"[dim cyan]Say {_terminal_safe_text(wake_word)!r}…[/dim cyan]")
@@ -443,7 +449,8 @@ def read_wake_input(
                 transcribe,
                 wake_word,
                 awake=awake,
-                on_wake=lambda: console.print("[dim cyan]Listening…[/dim cyan]"),
+                on_sleep=lambda: character.show("idle"),
+                on_wake=wake,
                 acknowledge=session.acknowledge_wake,
                 on_request=session.acknowledge_request,
                 ask_again=ask_again,
@@ -461,6 +468,7 @@ def read_wake_input(
             except KeyboardInterrupt:
                 return VOICE_EXIT
             continue
+        character.show("thinking")
         console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
         return text
 
@@ -472,6 +480,7 @@ def _is_yes(answer: str) -> bool:
 
 def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool:
     """Ask *question* aloud; return True only for a clear spoken yes."""
+    from openjarvis.speech import character
     from openjarvis.speech.voice_io import Microphone
     from openjarvis.speech.windows_tts import detect_language
 
@@ -485,12 +494,14 @@ def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool
         for _ in range(2):
             console.print(f"[yellow]{_terminal_safe_text(prompt)}[/yellow]")
             speak(prompt, console, session)
+            character.show("listening")
             # Opened after speaking, so it does not hear the question.
             with Microphone() as mic:
                 heard = mic.utterance(
                     silence_seconds=_CONFIRM_SILENCE_SECONDS,
                     start_timeout=_CONFIRM_START_SECONDS,
                 )
+            character.show("thinking")
             if heard is None:
                 return False
             answer = (
@@ -512,10 +523,12 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:
 
     Returns True when the user pressed Space to cut the reply off.
     """
+    from openjarvis.speech import character
     from openjarvis.speech.interrupt_key import space_interrupt
 
     if session is not None:
         session.finish_acknowledging()
+    character.show("speaking")
     with space_interrupt() as interrupt:
         _speak(text, console, session, interrupt)
         return interrupt.is_set()

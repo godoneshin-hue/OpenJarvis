@@ -471,7 +471,9 @@ def chat(
 
     if wake_word:
         from openjarvis.cli.listen_cmd import mark_ready
+        from openjarvis.speech import character
 
+        character.start()
         assert voice_session is not None
         voice_session.load_models()
         try:

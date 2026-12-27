@@ -1227,6 +1227,11 @@ conversation only.
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.
 
+On Windows, `jarvis listen pictures` lets you choose wallpapers that show whether
+it is waiting, listening, thinking, or speaking. Skipped ones use the picture for
+listening, or your own wallpaper, which comes back when listening stops.
+`jarvis listen pictures --off` removes them.
+
 If it does not react, run `jarvis listen test` to see what the microphone picks up
 and how each "computer" is understood. A longer wake word is recognized more reliably.
 

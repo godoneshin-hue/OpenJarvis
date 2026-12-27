@@ -1,0 +1,122 @@
+"""Wallpaper that follows the state of the hands-free assistant."""
+
+from __future__ import annotations
+
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from openjarvis.cli import listen_cmd
+from openjarvis.speech import character
+
+
+@pytest.fixture
+def desktop(tmp_path, monkeypatch):
+    """A desktop whose wallpaper changes are recorded."""
+    shown = [str(tmp_path / "mine.jpg")]
+    (tmp_path / "mine.jpg").write_bytes(b"mine")
+    directory = tmp_path / "character"
+    monkeypatch.setattr(character, "_DIRECTORY", directory)
+    monkeypatch.setattr(character, "_ORIGINAL_FILE", directory / "original.json")
+    monkeypatch.setattr(character, "_get_wallpaper", lambda: shown[-1])
+    monkeypatch.setattr(character, "_set_wallpaper", shown.append)
+    monkeypatch.setattr(character, "_wanted", None)
+    monkeypatch.setattr(character.atexit, "register", lambda function: None)
+    windows = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(character, "sys", windows)
+    monkeypatch.setattr(listen_cmd, "sys", windows)
+    return shown
+
+
+def _choose(tmp_path, *states):
+    for state in states:
+        picture = tmp_path / f"my {state}.PNG"
+        picture.write_bytes(state.encode())
+        character.choose(state, picture)
+
+
+def _show(desktop, state, count):
+    character.show(state)
+    deadline = time.monotonic() + 5
+    while len(desktop) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert len(desktop) == count
+    return desktop[-1].replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def test_wallpaper_follows_the_state_and_comes_back(desktop, tmp_path):
+    _choose(tmp_path, "listening", "speaking")
+    character.start()
+    assert _show(desktop, "idle", 2) == "mine.jpg"
+    assert _show(desktop, "listening", 3) == "listening.png"
+    assert _show(desktop, "thinking", 3) == "listening.png"
+    assert _show(desktop, "speaking", 4) == "speaking.png"
+    character.restore()
+    assert desktop[-1] == desktop[0]
+    character.restore()
+    assert len(desktop) == 5
+
+
+def test_nothing_changes_without_pictures(desktop):
+    character.start()
+    _show(desktop, "listening", 1)
+    character.restore()
+    assert len(desktop) == 1
+
+
+def test_windows_working_copy_is_saved_before_it_is_overwritten(desktop, tmp_path):
+    working_copy = tmp_path / "TranscodedWallpaper"
+    working_copy.write_bytes(b"theme picture")
+    desktop.append(str(working_copy))
+    _choose(tmp_path, "idle")
+    original = character._original()
+    working_copy.write_bytes(b"ours")
+    assert open(original, "rb").read() == b"theme picture"
+
+
+def test_choosing_again_replaces_a_picture_of_another_type(desktop, tmp_path):
+    _choose(tmp_path, "idle")
+    (tmp_path / "new.jpg").write_bytes(b"new")
+    character.choose("idle", tmp_path / "new.jpg")
+    assert character._chosen("idle").read_bytes() == b"new"
+    with pytest.raises(ValueError):
+        character.choose("idle", tmp_path / "movie.gif")
+    assert character._chosen("idle").read_bytes() == b"new"
+
+
+def test_pictures_command(desktop, tmp_path, monkeypatch):
+    picture = tmp_path / "캐릭터.png"
+    picture.write_bytes(b"hello")
+    picks = iter(["", str(picture), "", ""])
+    monkeypatch.setattr(listen_cmd, "_pick_picture", lambda title: next(picks))
+    result = CliRunner().invoke(listen_cmd.listen, ["pictures"])
+    assert result.exit_code == 0, result.output
+    assert "Saved 1 picture" in result.output
+    assert character._chosen("listening").read_bytes() == b"hello"
+    assert CliRunner().invoke(listen_cmd.listen, ["pictures", "--off"]).exit_code == 0
+    assert character._chosen("listening") is None
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_file_dialog(monkeypatch, cancelled):
+    class Error(Exception):
+        winerror = 0
+
+    def dialog(**options):
+        assert "*.png;*.jpg" in options["Filter"]
+        if cancelled:
+            raise Error
+        return "C:\\그림.png", None, 0
+
+    flags = dict(OFN_FILEMUSTEXIST=1, OFN_NOCHANGEDIR=2, OFN_EXPLORER=4)
+    gui = SimpleNamespace(
+        GetOpenFileNameW=dialog, GetForegroundWindow=lambda: 1, error=Error
+    )
+    monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace(**flags))
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    expected = "" if cancelled else "C:\\그림.png"
+    assert listen_cmd._pick_picture("1/4") == expected

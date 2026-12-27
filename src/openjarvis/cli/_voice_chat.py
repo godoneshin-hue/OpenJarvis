@@ -6,6 +6,7 @@ import logging
 import queue
 import re
 import threading
+import time
 from typing import Any, Optional
 
 from rich.markup import escape
@@ -20,10 +21,11 @@ VOICE_EXIT = object()
 # add a pause for little gain).
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
 _MIN_SPEECH_CHUNK_CHARS = 20
+_MIC_RETRY_SECONDS = 5
 
 # Only local backends are warmed up with a real synthesis: for API backends
 # it would be a billed request the user never asked for.
-_LOCAL_TTS_BACKENDS = frozenset({"kokoro"})
+_LOCAL_TTS_BACKENDS = frozenset({"kokoro", "windows"})
 
 # Backend selection is shared with the API server and lives in
 # openjarvis.speech._tts_discovery. Importing that at module level would pull
@@ -97,9 +99,12 @@ class VoiceSession:
         the first voice turn. Failures are only logged here; the real call
         reports them to the user.
         """
-        threading.Thread(target=self._warm_up, name="voice-warmup", daemon=True).start()
+        threading.Thread(
+            target=self.load_models, name="voice-warmup", daemon=True
+        ).start()
 
-    def _warm_up(self) -> None:
+    def load_models(self) -> None:
+        """Load the STT and TTS models now, logging failures only."""
         with self._stt_lock:
             try:
                 ensure_model = getattr(self.get_stt_backend(), "_ensure_model", None)
@@ -255,8 +260,72 @@ def record_voice(
         return None
 
 
-def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
-    """Synthesize and play text, reusing a healthy backend for the session."""
+def read_wake_input(
+    console: Any, session: VoiceSession, wake_word: str, *, awake: bool = False
+) -> str | object:
+    """Wait hands-free for *wake_word* and return the request spoken after it."""
+    from openjarvis.speech.wake_word import wait_for_request
+
+    backend = session.get_stt_backend()
+    # Everything said near the microphone is transcribed while waiting, so it
+    # must never leave the machine.
+    if getattr(backend, "backend_id", "") != "faster-whisper":
+        console.print(
+            "[red]Wake word listening needs local speech recognition. Install it "
+            "with: uv sync --extra desktop[/red]"
+        )
+        return VOICE_EXIT
+
+    def transcribe(audio: bytes, language: Optional[str]) -> str:
+        result = backend.transcribe(
+            audio, format="wav", language=language or session.get_stt_language()
+        )
+        return result.text.strip()
+
+    if not awake:
+        console.print(f"[dim cyan]Say {_terminal_safe_text(wake_word)!r}…[/dim cyan]")
+    while True:
+        try:
+            text = wait_for_request(
+                transcribe,
+                wake_word,
+                awake=awake,
+                on_wake=lambda: console.print("[dim cyan]Listening…[/dim cyan]"),
+            )
+        except KeyboardInterrupt:
+            return VOICE_EXIT
+        except Exception as exc:
+            # A headset being unplugged must not end a background listener.
+            console.print(
+                f"[red]Voice input error: {_terminal_safe_text(exc)}. Retrying…[/red]"
+            )
+            try:
+                time.sleep(_MIC_RETRY_SECONDS)
+            except KeyboardInterrupt:
+                return VOICE_EXIT
+            continue
+        console.print(f"[bold]You (voice):[/bold] {_terminal_safe_text(text)}")
+        return text
+
+
+def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:
+    """Synthesize and play text, reusing a healthy backend for the session.
+
+    Returns True when the user pressed Tab to cut the reply off.
+    """
+    from openjarvis.speech.interrupt_key import tab_interrupt
+
+    with tab_interrupt() as interrupt:
+        _speak(text, console, session, interrupt)
+        return interrupt.is_set()
+
+
+def _speak(
+    text: str,
+    console: Any,
+    session: VoiceSession | None,
+    interrupt: threading.Event,
+) -> None:
     from openjarvis.speech.voice_io import play_wav
 
     active_session = session or VoiceSession()
@@ -285,7 +354,14 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> None:
             active_session.discard_tts_backend()
             continue
         _play_pipelined(
-            backend, first, chunks[1:], synth_kwargs, console, play_wav, active_session
+            backend,
+            first,
+            chunks[1:],
+            synth_kwargs,
+            console,
+            play_wav,
+            active_session,
+            interrupt,
         )
         return
 
@@ -317,6 +393,7 @@ def _play_pipelined(
     console: Any,
     play_wav: Any,
     session: VoiceSession,
+    interrupt: threading.Event,
 ) -> None:
     """Play ``first`` while prefetching at most one subsequent chunk.
 
@@ -363,6 +440,8 @@ def _play_pipelined(
     try:
         result = first
         for remaining in range(len(rest), -1, -1):
+            if interrupt.is_set():
+                return
             if isinstance(result, Exception):
                 console.print(
                     f"[dim yellow]Voice playback stopped: "
@@ -370,9 +449,9 @@ def _play_pipelined(
                 )
                 return
             if result.audio:
-                play_wav(result.audio, sample_rate=result.sample_rate)
+                play_wav(result.audio, sample_rate=result.sample_rate, stop=interrupt)
             if remaining:
-                while True:
+                while not interrupt.is_set():
                     try:
                         result = results.get(timeout=0.05)
                     except queue.Empty:
@@ -395,4 +474,11 @@ def _play_pipelined(
             producer.join(timeout=0.25)
 
 
-__all__ = ["VOICE_EXIT", "VoiceSession", "read_voice_input", "record_voice", "speak"]
+__all__ = [
+    "VOICE_EXIT",
+    "VoiceSession",
+    "read_voice_input",
+    "read_wake_input",
+    "record_voice",
+    "speak",
+]

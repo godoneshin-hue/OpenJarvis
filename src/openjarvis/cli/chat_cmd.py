@@ -13,7 +13,14 @@ from rich.markup import escape
 
 from openjarvis.cli._runtime_panel import runtime_cli_options
 from openjarvis.cli._tool_names import resolve_tool_names
-from openjarvis.cli._voice_chat import VOICE_EXIT, VoiceSession, read_voice_input, speak
+from openjarvis.cli._voice_chat import (
+    VOICE_EXIT,
+    VoiceSession,
+    read_voice_input,
+    read_wake_input,
+    record_voice,
+    speak,
+)
 from openjarvis.core.config import load_config
 from openjarvis.core.events import EventBus
 from openjarvis.core.types import Message, Role
@@ -117,6 +124,14 @@ def _read_input(prompt: str = "You> ") -> Optional[str]:
     default=False,
     help="Enable voice I/O: mic input with silence detection + TTS response playback.",
 )
+@click.option(
+    "--wake-word",
+    default=None,
+    help=(
+        "Hands-free voice mode: wait for this word instead of the keyboard. "
+        "See also `jarvis listen`."
+    ),
+)
 @runtime_cli_options
 def chat(
     engine_key: str | None,
@@ -127,6 +142,7 @@ def chat(
     system_prompt: str | None,
     persona_name: str | None,
     voice_mode: bool,
+    wake_word: str | None,
     num_ctx: int | None,
     num_gpu: int | None,
     skip_runtime_panel: bool,
@@ -147,8 +163,11 @@ def chat(
       /history      — show conversation history
 
     Pass --voice to use microphone input (silence-detection) and hear responses
-    read back via text-to-speech (kokoro local or OpenAI TTS).
+    read back via text-to-speech (kokoro local or OpenAI TTS). On Windows, press
+    Tab to cut a spoken reply off and talk right away.
     """
+    wake_word = (wake_word or "").strip()
+    voice_mode = voice_mode or bool(wake_word)
     console = Console(stderr=True)
 
     config = load_config()
@@ -350,7 +369,9 @@ def chat(
 
     # Print banner
     voice_hint = (
-        "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
+        f"  [magenta]Hands-free[/magenta] — say {escape(repr(wake_word))}, then speak.\n"
+        if wake_word
+        else "  [magenta]Voice mode ON[/magenta] — type normally, or press Enter "
         "to speak; silence stops recording.\n"
         if voice_mode
         else ""
@@ -431,6 +452,16 @@ def chat(
     if system_prompt:
         history.append(Message(role=Role.SYSTEM, content=system_prompt))
 
+    if wake_word:
+        from openjarvis.cli.listen_cmd import mark_ready
+
+        assert voice_session is not None
+        voice_session.load_models()
+        mark_ready()
+
+    # Set when the user cut a reply off: listen again without key or wake word.
+    interrupted = False
+
     # REPL loop
     while True:
         for note in _notifications.diff(get_status()):
@@ -438,7 +469,15 @@ def chat(
 
         if voice_mode:
             assert voice_session is not None
-            result = read_voice_input(console, voice_session)
+            if wake_word:
+                result = read_wake_input(
+                    console, voice_session, wake_word, awake=interrupted
+                )
+            elif interrupted:
+                result = record_voice(console, voice_session)
+            else:
+                result = read_voice_input(console, voice_session)
+            interrupted = False
             if result is VOICE_EXIT:
                 console.print("\n[dim]Goodbye![/dim]")
                 break
@@ -569,7 +608,7 @@ def chat(
             console.print()
             if voice_mode:
                 assert voice_session is not None
-                speak(content, console, voice_session)
+                interrupted = speak(content, console, voice_session)
 
             publish_completed_exchange(
                 bus,

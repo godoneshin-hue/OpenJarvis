@@ -1,0 +1,212 @@
+"""Hands-free input: wake word matching, microphone segmentation, interruption."""
+
+from __future__ import annotations
+
+import io
+import struct
+import sys
+import threading
+import wave
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from openjarvis.cli import _voice_chat
+from openjarvis.core.config import JarvisConfig
+from openjarvis.speech import voice_io, wake_word
+from openjarvis.speech.wake_word import match_wake_word, wait_for_request
+
+LOUD = struct.pack("1024h", *([2000] * 1024))
+QUIET = bytes(2048)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Hey.", ""),
+        ("헤이!", ""),
+        ("Hey, hey.", ""),
+        ("hey 오늘 날씨 어때?", "오늘 날씨 어때?"),
+        ("ヘイ、今何時?", "今何時?"),
+        ("They said hey", None),
+        ("heyday", None),
+        ("안녕하세요", None),
+        ("", None),
+    ],
+)
+def test_match_wake_word(text, expected):
+    assert match_wake_word(text, "hey") == expected
+
+
+def test_match_custom_wake_word():
+    assert match_wake_word("Computer, stop", "computer") == "stop"
+    assert match_wake_word("hey", "computer") is None
+
+
+class _Mic:
+    """Microphone whose utterances are already text."""
+
+    def __init__(self, heard, pending=False):
+        self.heard = iter(heard)
+        self.pending = pending
+        self.cleared = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def utterance(self, **kwargs):
+        return next(self.heard)
+
+    def speech_pending(self):
+        return self.pending
+
+    def clear(self):
+        self.cleared += 1
+
+
+@pytest.fixture
+def chime(monkeypatch):
+    chime = Mock()
+    monkeypatch.setattr(wake_word, "play_chime", chime)
+    return chime
+
+
+def _listen(monkeypatch, mic, **kwargs):
+    monkeypatch.setattr(wake_word, "Microphone", lambda: mic)
+    return wait_for_request(lambda audio, language: audio, "hey", **kwargs)
+
+
+def test_speech_without_the_wake_word_is_ignored(monkeypatch, chime):
+    mic = _Mic(["안녕", "hey", "몇 시야?"])
+    assert _listen(monkeypatch, mic) == "몇 시야?"
+    chime.assert_called_once()
+    assert mic.cleared == 1
+
+
+def test_request_in_the_same_breath_needs_no_chime(monkeypatch, chime):
+    assert _listen(monkeypatch, _Mic(["hey what time is it"])) == "what time is it"
+    chime.assert_not_called()
+
+
+def test_speech_right_after_the_wake_word_is_kept(monkeypatch, chime):
+    mic = _Mic(["hey", "몇 시야?"], pending=True)
+    assert _listen(monkeypatch, mic) == "몇 시야?"
+    chime.assert_not_called()
+    assert mic.cleared == 0
+
+
+def test_silence_after_the_wake_word_requires_it_again(monkeypatch, chime):
+    mic = _Mic(["hey", None, "무시", "hey 안녕"])
+    assert _listen(monkeypatch, mic) == "안녕"
+
+
+def test_awake_skips_the_wake_word_once(monkeypatch, chime):
+    assert _listen(monkeypatch, _Mic(["그만"]), awake=True) == "그만"
+
+
+def test_only_a_lone_wake_word_is_forced_to_english(monkeypatch, chime):
+    short, long = b"s" * 40000, b"l" * 90000
+    seen = []
+
+    def transcribe(audio, language):
+        seen.append((audio, language))
+        return "hey" if audio == short else "안녕"
+
+    monkeypatch.setattr(
+        wake_word, "Microphone", lambda: _Mic([long, short, short[:100]])
+    )
+    assert wait_for_request(transcribe, "hey") == "안녕"
+    assert [language for _, language in seen] == [None, "en", None]
+
+
+def _microphone(chunks):
+    mic = voice_io.Microphone()
+    for chunk in chunks:
+        mic._chunks.put(chunk)
+    return mic
+
+
+def test_utterance_keeps_pre_roll_and_stops_on_silence():
+    mic = _microphone([QUIET] * 50 + [LOUD] * 3 + [QUIET] * 20 + [LOUD])
+    audio = mic.utterance(silence_seconds=0.5)
+    with wave.open(io.BytesIO(audio)) as wav:
+        # 5 pre-roll + 3 loud + 8 quiet chunks
+        assert wav.getnframes() == 16 * 1024
+    assert mic.speech_pending()
+    mic.clear()
+    assert not mic.speech_pending()
+
+
+def test_utterance_times_out_without_speech():
+    mic = _microphone([QUIET] * 50)
+    assert mic.utterance(silence_seconds=0.5, start_timeout=2) is None
+
+
+def test_dead_microphone_is_reported(monkeypatch):
+    monkeypatch.setattr(voice_io, "_MIC_DEAD_SECONDS", 0.01)
+    with pytest.raises(RuntimeError, match="stopped sending"):
+        _microphone([]).utterance(silence_seconds=0.5)
+
+
+def test_play_wav_stops_when_interrupted(monkeypatch):
+    device = SimpleNamespace(
+        play=Mock(), stop=Mock(), get_stream=lambda: SimpleNamespace(active=True)
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", device)
+    monkeypatch.setitem(
+        sys.modules, "soundfile", SimpleNamespace(read=lambda *a, **k: ([0.0], 16000))
+    )
+    stop = threading.Event()
+    threading.Timer(0.05, stop.set).start()
+    voice_io.play_wav(b"", stop=stop)
+    device.stop.assert_called_once()
+
+
+def test_interrupted_reply_skips_remaining_sentences(monkeypatch):
+    from contextlib import nullcontext
+
+    pressed = threading.Event()
+    played = []
+
+    def play(audio, *, sample_rate, stop):
+        played.append(audio)
+        stop.set()
+
+    monkeypatch.setattr(voice_io, "play_wav", play)
+    monkeypatch.setattr(
+        "openjarvis.speech.interrupt_key.tab_interrupt", lambda: nullcontext(pressed)
+    )
+    backend = SimpleNamespace(
+        backend_id="kokoro",
+        synthesize=lambda text, **k: SimpleNamespace(audio=text, sample_rate=1),
+    )
+    session = _voice_chat.VoiceSession(JarvisConfig())
+    monkeypatch.setattr(session, "get_tts_backend", lambda: backend)
+
+    text = "This is the first sentence. This is the second sentence."
+    assert _voice_chat.speak(text, MagicMock(), session) is True
+    assert played == ["This is the first sentence."]
+
+
+def test_wake_word_refuses_cloud_transcription(monkeypatch):
+    session = _voice_chat.VoiceSession(JarvisConfig())
+    monkeypatch.setattr(
+        session, "get_stt_backend", lambda: SimpleNamespace(backend_id="openai")
+    )
+    result = _voice_chat.read_wake_input(MagicMock(), session, "hey")
+    assert result is _voice_chat.VOICE_EXIT
+
+
+def test_microphone_failure_is_retried(monkeypatch):
+    session = _voice_chat.VoiceSession(JarvisConfig())
+    monkeypatch.setattr(
+        session, "get_stt_backend", lambda: SimpleNamespace(backend_id="faster-whisper")
+    )
+    monkeypatch.setattr(_voice_chat, "_MIC_RETRY_SECONDS", 0)
+    wait = Mock(side_effect=[RuntimeError("unplugged"), "안녕"])
+    monkeypatch.setattr(wake_word, "wait_for_request", wait)
+    assert _voice_chat.read_wake_input(MagicMock(), session, "hey") == "안녕"

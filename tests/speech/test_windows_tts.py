@@ -96,6 +96,7 @@ def requests(monkeypatch):
 
     speech = types.ModuleType("winrt.windows.media.speechsynthesis")
     speech.SpeechSynthesizer = Synth
+    speech.SpeechAppendedSilence = SimpleNamespace(DEFAULT=0, MIN=1)
     streams = types.ModuleType("winrt.windows.storage.streams")
     streams.DataReader = Reader
     for name in ("winrt", "winrt.windows", "winrt.windows.media"):

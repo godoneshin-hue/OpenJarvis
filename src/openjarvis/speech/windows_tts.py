@@ -73,7 +73,10 @@ def _winrt_voices() -> List[Dict[str, str]]:
 
 
 def _winrt_speak(text: str, voice_id: str, speed: float) -> bytes:
-    from winrt.windows.media.speechsynthesis import SpeechSynthesizer
+    from winrt.windows.media.speechsynthesis import (
+        SpeechAppendedSilence,
+        SpeechSynthesizer,
+    )
     from winrt.windows.storage.streams import DataReader
 
     with SpeechSynthesizer() as synth:
@@ -82,6 +85,9 @@ def _winrt_speak(text: str, voice_id: str, speed: float) -> bytes:
                 synth.voice = voice
                 break
         synth.options.speaking_rate = speed
+        # Replies are spoken sentence by sentence; the default trailing silence
+        # would add a long pause after each one.
+        synth.options.appended_silence = SpeechAppendedSilence.MIN
         with synth.synthesize_text_to_stream_async(text).get() as stream:
             size = stream.size
             with DataReader(stream.get_input_stream_at(0)) as reader:

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import io
+import queue
+import threading
 import wave
+from collections import deque
 from pathlib import Path
+from typing import Optional
 
 _SAMPLE_RATE = 16000
 _CHANNELS = 1
@@ -13,6 +17,8 @@ _SILENCE_THRESHOLD = 500  # RMS below this → silence
 _SILENCE_SECONDS = 1.5  # seconds of silence before auto-stop
 _STARTUP_SILENCE_SECONDS = 5.0  # give up early if speech never begins
 _MAX_RECORD_SECONDS = 30  # safety ceiling
+_PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
+_MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
 
 def _rms(data: bytes) -> float:
@@ -81,6 +87,89 @@ def record_until_silence(
     return _frames_to_wav(frames, sample_rate)
 
 
+class Microphone:
+    """Keep the default microphone open and return one utterance at a time.
+
+    Audio is queued by a callback, so speech that arrives while the caller is
+    busy transcribing is not lost.
+    """
+
+    def __init__(self, *, silence_threshold: int = _SILENCE_THRESHOLD) -> None:
+        self._threshold = silence_threshold
+        self._chunks: queue.Queue[bytes] = queue.Queue()
+        self._stream = None
+
+    def __enter__(self) -> "Microphone":
+        try:
+            import sounddevice as sd
+        except ImportError:
+            raise RuntimeError(
+                "sounddevice is required for voice input. "
+                "Install with: pip install sounddevice"
+            ) from None
+
+        self._stream = sd.RawInputStream(
+            samplerate=_SAMPLE_RATE,
+            channels=_CHANNELS,
+            dtype="int16",
+            blocksize=_CHUNK,
+            callback=lambda data, *_: self._chunks.put(bytes(data)),
+        )
+        self._stream.start()
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self._stream.close()
+
+    def clear(self) -> None:
+        """Drop audio that was captured but not used yet."""
+        while True:
+            try:
+                self._chunks.get_nowait()
+            except queue.Empty:
+                return
+
+    def speech_pending(self) -> bool:
+        """Whether audio that was not used yet contains speech."""
+        return any(_rms(c) > self._threshold for c in list(self._chunks.queue))
+
+    def utterance(
+        self,
+        *,
+        silence_seconds: float,
+        start_timeout: Optional[float] = None,
+        max_seconds: float = _MAX_RECORD_SECONDS,
+    ) -> Optional[bytes]:
+        """Return the next utterance as WAV, or None if none starts in time."""
+        per_second = _SAMPLE_RATE / _CHUNK
+        frames: deque[bytes] = deque(maxlen=_PRE_ROLL_CHUNKS)
+        waited = 0
+        while True:
+            chunk = self._next_chunk()
+            frames.append(chunk)
+            if _rms(chunk) > self._threshold:
+                break
+            waited += 1
+            if start_timeout is not None and waited >= start_timeout * per_second:
+                return None
+
+        speech = list(frames)
+        quiet = 0
+        while quiet < silence_seconds * per_second:
+            if len(speech) >= max_seconds * per_second:
+                break
+            chunk = self._next_chunk()
+            speech.append(chunk)
+            quiet = 0 if _rms(chunk) > self._threshold else quiet + 1
+        return _frames_to_wav(speech, _SAMPLE_RATE)
+
+    def _next_chunk(self) -> bytes:
+        try:
+            return self._chunks.get(timeout=_MIC_DEAD_SECONDS)
+        except queue.Empty:
+            raise RuntimeError("The microphone stopped sending audio") from None
+
+
 def _frames_to_wav(frames: list[bytes], sample_rate: int) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -114,11 +203,28 @@ def play_audio_file(path: str | Path) -> None:
         sd.stop()
 
 
-def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
+def play_chime() -> None:
+    """Play a short tone that tells the user to start speaking."""
+    import numpy as np
+    import sounddevice as sd
+
+    rate = 24000
+    t = np.arange(int(rate * 0.12)) / rate
+    tone = 0.2 * np.sin(2 * np.pi * 880 * t) * np.linspace(1, 0, t.size)
+    sd.play(tone.astype("float32"), rate)
+    sd.wait()
+
+
+def play_wav(
+    audio: bytes,
+    sample_rate: int = 24000,
+    stop: Optional[threading.Event] = None,
+) -> None:
     """Play raw WAV bytes through the default output device.
 
     If the bytes are a valid WAV file, sample rate is read from the header;
-    otherwise ``sample_rate`` is used as a fallback.
+    otherwise ``sample_rate`` is used as a fallback. Setting *stop* ends playback
+    early.
     """
     try:
         import numpy as np
@@ -144,7 +250,21 @@ def play_wav(audio: bytes, sample_rate: int = 24000) -> None:
         sr = sample_rate
 
     sd.play(data, sr)
-    sd.wait()
+    if stop is None:
+        sd.wait()
+        return
+    try:
+        stream = sd.get_stream()
+        while stream.active and not stop.wait(0.02):
+            pass
+    finally:
+        sd.stop()
 
 
-__all__ = ["play_audio_file", "play_wav", "record_until_silence"]
+__all__ = [
+    "Microphone",
+    "play_audio_file",
+    "play_chime",
+    "play_wav",
+    "record_until_silence",
+]

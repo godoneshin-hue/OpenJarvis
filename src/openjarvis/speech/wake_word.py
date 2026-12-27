@@ -1,0 +1,83 @@
+"""Hands-free input: wait for a spoken wake word, then return the request.
+
+Every utterance is transcribed by the configured speech-to-text backend, so
+callers must make sure that backend is local.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Callable, Optional
+
+from openjarvis.speech.voice_io import Microphone, play_chime
+
+# How Whisper writes a spoken "hey", depending on the language it detects.
+_SPELLINGS = {
+    "hey": ("hey", "hei", "헤이", "해이", "ヘイ", "へい", "嘿"),
+}
+_WAKE_SILENCE_SECONDS = 0.6
+# A clip this short (pre-roll and trailing silence included) is a lone word.
+_LONE_WORD_WAV_BYTES = 2 * 32000
+_REQUEST_SILENCE_SECONDS = 1.2
+_REQUEST_START_SECONDS = 6.0
+
+
+def match_wake_word(text: str, wake_word: str) -> Optional[str]:
+    """Return what follows *wake_word* at the start of *text*, else ``None``."""
+    word = wake_word.strip().lower()
+    spellings = "|".join(re.escape(s) for s in _SPELLINGS.get(word, (word,)))
+    match = re.match(rf"\W*(?:(?:{spellings})(?!\w)\W*)+", text, re.IGNORECASE)
+    return text[match.end() :].strip() if match else None
+
+
+def wait_for_request(
+    transcribe: Callable[[bytes, Optional[str]], str],
+    wake_word: str,
+    *,
+    awake: bool = False,
+    on_wake: Callable[[], None] = lambda: None,
+) -> str:
+    """Block until the wake word and a request are heard; return the request.
+
+    *transcribe* takes WAV audio and a language, or None for the configured one.
+
+    With *awake* the first request needs no wake word. Speech without the wake
+    word is discarded.
+    """
+    # Language detection is slow and unreliable on a single word: a lone "hey" may
+    # come back in any language.
+    lone_word_language = "en" if wake_word.isascii() else None
+    with Microphone() as mic:
+        while True:
+            if not awake:
+                heard = mic.utterance(silence_seconds=_WAKE_SILENCE_SECONDS)
+                assert heard is not None  # only a start_timeout returns None
+                lone_word = len(heard) <= _LONE_WORD_WAV_BYTES
+                text = transcribe(heard, lone_word_language if lone_word else None)
+                request = match_wake_word(text, wake_word)
+                if request is None:
+                    continue
+                if request:
+                    return request
+            awake = False
+            on_wake()
+            # Someone who kept talking while the wake word was transcribed must
+            # not lose words to the chime.
+            if not mic.speech_pending():
+                play_chime()
+                mic.clear()
+            heard = mic.utterance(
+                silence_seconds=_REQUEST_SILENCE_SECONDS,
+                start_timeout=_REQUEST_START_SECONDS,
+            )
+            if heard is None:
+                continue
+            text = transcribe(heard, None)
+            request = match_wake_word(text, wake_word)
+            if request is None:
+                request = text
+            if request:
+                return request
+
+
+__all__ = ["match_wake_word", "wait_for_request"]

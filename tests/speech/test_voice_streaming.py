@@ -127,7 +127,7 @@ def test_warm_up_loads_stt_model_and_local_tts_voice(monkeypatch):
     session = _session(monkeypatch, backend)
     monkeypatch.setattr(session, "get_stt_backend", lambda: SttBackend())
 
-    session._warm_up()
+    session.load_models()
 
     assert loaded == ["stt"]
     assert [text for text, _ in backend.spoken] == ["Ok."]
@@ -139,7 +139,7 @@ def test_warm_up_never_calls_billed_tts_backends(monkeypatch):
     session = _session(monkeypatch, backend)
     monkeypatch.setattr(session, "get_stt_backend", lambda: None)
 
-    session._warm_up()
+    session.load_models()
 
     assert backend.spoken == []
 

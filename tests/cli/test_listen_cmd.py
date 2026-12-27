@@ -1,0 +1,85 @@
+"""``jarvis listen``: start, readiness, and stopping the right process."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import psutil
+import pytest
+from click.testing import CliRunner
+
+from openjarvis.cli import listen_cmd
+from openjarvis.cli.listen_cmd import listen
+
+READY = (
+    "import json, os, psutil, sys, time\n"
+    "p = psutil.Process()\n"
+    "open(sys.argv[1], 'w').write("
+    "json.dumps({'pid': p.pid, 'created': p.create_time()}))\n"
+    "time.sleep(60)\n"
+)
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    monkeypatch.setattr(listen_cmd, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(listen_cmd, "_STATE_FILE", tmp_path / "listener.json")
+    monkeypatch.setattr(listen_cmd, "_LOG_FILE", tmp_path / "listener.log")
+    return tmp_path / "listener.json"
+
+
+def _fake_listener(monkeypatch, *argv):
+    commands = []
+    popen = subprocess.Popen
+
+    def spawn(cmd, **kwargs):
+        commands.append(cmd)
+        return popen([sys.executable, "-c", *argv], **kwargs)
+
+    monkeypatch.setattr(listen_cmd.subprocess, "Popen", spawn)
+    return commands
+
+
+def test_start_status_stop(state, monkeypatch):
+    commands = _fake_listener(monkeypatch, READY, str(state))
+    run = CliRunner().invoke
+    result = run(listen, ["start", "--num-gpu", "0"])
+    assert result.exit_code == 0, result.output
+    process = psutil.Process(json.loads(state.read_text())["pid"])
+    try:
+        assert commands[0][3:] == [
+            *("chat", "--wake-word", "hey", "--engine", "ollama"),
+            *("--skip-runtime-panel", "--num-gpu", "0"),
+        ]
+        assert str(process.pid) in run(listen, ["status"]).output
+        assert "Already listening" in run(listen, ["start"]).output
+        assert len(commands) == 1
+        assert run(listen, ["stop"]).exit_code == 0
+        assert "Not listening" in run(listen, ["status"]).output
+    finally:
+        if process.is_running():
+            process.kill()
+
+
+def test_start_reports_why_the_listener_exited(state, monkeypatch):
+    _fake_listener(monkeypatch, "raise SystemExit('no engine')")
+    result = CliRunner().invoke(listen, ["start"])
+    assert result.exit_code == 1
+    assert "no engine" in result.output
+
+
+def test_stop_leaves_a_process_with_a_reused_pid_alone(state):
+    process = psutil.Process()
+    state.write_text(json.dumps({"pid": process.pid, "created": 1.0}))
+    assert "Not listening" in CliRunner().invoke(listen, ["stop"]).output
+
+
+def test_only_the_background_listener_registers_itself(state, monkeypatch):
+    monkeypatch.delenv(listen_cmd._LISTENER_ENV, raising=False)
+    listen_cmd.mark_ready()
+    assert not state.exists()
+    monkeypatch.setenv(listen_cmd._LISTENER_ENV, "1")
+    listen_cmd.mark_ready()
+    assert listen_cmd._running() is not None

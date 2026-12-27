@@ -471,10 +471,7 @@ def test_short_korean_request_missed_by_the_hint_is_heard(monkeypatch, chime):
 @pytest.mark.parametrize(
     ("text", "start"),
     [
-        *[
-            (t, "네")
-            for t in ("대화 끝내죠", "대화 끝내줘.", "대화 종료")
-        ],
+        *[(t, "네") for t in ("대화 끝내죠", "대화 끝내줘.", "대화 종료")],
         *[(t, "네") for t in ("이제 그만 들어", "듣기 그만해", "듣기 종료해 줘")],
         *[("Stop listening.", "Okay"), ("会話を終了して", "はい")],
         *[(t, None) for t in ("꺼줘", "그만", "노래 그만 들어", "대화", "stop")],

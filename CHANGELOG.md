@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Windows built-in voices** — `speech.tts_backend = "windows_tts"` speaks
+Korean, Japanese and English replies in `jarvis chat --voice` with the voices
+that ship with Windows: free, offline and without an API key. The voice follows
+the language of each sentence. `speech.language` also accepts `"auto"`.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with

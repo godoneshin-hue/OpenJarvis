@@ -152,6 +152,21 @@ Ctrl+C interrupts playback and discards queued speech. A backend request already
 in progress may finish after the interrupt; the session waits for it before
 starting another synthesis request.
 
+### Free voices on Windows (Korean, Japanese, English)
+
+Kokoro has no Korean voice. On Windows, the `windows_tts` backend uses the
+voices built into the system: no API key, no download by OpenJarvis, and text
+never leaves the PC. It picks the voice from the language of each sentence.
+
+```powershell
+jarvis config set speech.tts_backend windows_tts
+jarvis config set speech.language auto
+jarvis chat --voice
+```
+
+If a language stays silent, add its voice in **Settings > Time & language >
+Speech > Manage voices**.
+
 ## Troubleshooting
 
 **"No running engine found"** -- Make sure Ollama is running. Start it with `ollama serve` or open the Ollama desktop app.

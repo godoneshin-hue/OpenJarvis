@@ -83,3 +83,44 @@ def test_only_the_background_listener_registers_itself(state, monkeypatch):
     monkeypatch.setenv(listen_cmd._LISTENER_ENV, "1")
     listen_cmd.mark_ready()
     assert listen_cmd._running() is not None
+
+
+def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch):
+    from types import SimpleNamespace
+
+    from openjarvis.cli._voice_chat import VoiceSession
+    from openjarvis.speech import voice_io
+
+    class Mic:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def record(self, seconds):
+            return b"wav", [20.0, 30.0, 900.0 if seconds == 5 else 40.0]
+
+    backend = SimpleNamespace(
+        backend_id="faster-whisper",
+        health=lambda: True,
+        transcribe=lambda *a, **k: SimpleNamespace(text=" Hey."),
+    )
+    monkeypatch.setattr(voice_io, "Microphone", Mic)
+    monkeypatch.setattr(VoiceSession, "get_stt_backend", lambda self: backend)
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        SimpleNamespace(query_devices=lambda kind: {"name": "Mic A"}),
+    )
+    listen_cmd._LOG_FILE.write_text("You (voice): secret\nVoice input error: gone\n")
+
+    result = CliRunner().invoke(listen, ["test"])
+
+    assert result.exit_code == 0, result.output
+    assert "NOT RUNNING" in result.output
+    assert "Voice input error: gone" in result.output
+    assert "secret" not in result.output
+    assert "Mic A" in result.output
+    assert "quiet 30, speaking 900" in result.output
+    assert "wake word: yes" in result.output

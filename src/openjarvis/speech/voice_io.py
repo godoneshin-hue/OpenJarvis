@@ -129,6 +129,12 @@ class Microphone:
             except queue.Empty:
                 return
 
+    def record(self, seconds: float) -> tuple[bytes, list[float]]:
+        """Record for a fixed time; return the WAV and the level of each chunk."""
+        count = int(seconds * _SAMPLE_RATE / _CHUNK)
+        chunks = [self._next_chunk() for _ in range(count)]
+        return _frames_to_wav(chunks, _SAMPLE_RATE), [_rms(c) for c in chunks]
+
     def speech_pending(self) -> bool:
         """Whether audio that was not used yet contains speech."""
         return any(_rms(c) > self._threshold for c in list(self._chunks.queue))

@@ -158,4 +158,47 @@ def status() -> None:
     click.echo(f"Listening (PID {process.pid})." if process else "Not listening.")
 
 
+@listen.command()
+@click.option("--wake-word", default="hey", show_default=True)
+def test(wake_word: str) -> None:
+    """Check the listener, the microphone, and how the wake word is heard."""
+    import sounddevice as sd
+
+    from openjarvis.cli._voice_chat import VoiceSession
+    from openjarvis.speech.voice_io import _SILENCE_THRESHOLD, Microphone
+    from openjarvis.speech.wake_word import match_wake_word
+
+    process = _running()
+    click.echo(f"1. Background listener: {'running' if process else 'NOT RUNNING'}")
+    if _LOG_FILE.exists():
+        log = _LOG_FILE.read_text(encoding="utf-8", errors="replace")
+        # Only errors: the rest of the log is the user's conversation.
+        for line in [ln for ln in log.splitlines() if "rror" in ln][-5:]:
+            click.echo(f"   log: {line}")
+
+    backend = VoiceSession().get_stt_backend()
+    if getattr(backend, "backend_id", "") != "faster-whisper":
+        raise click.ClickException("Local speech recognition is not available")
+    backend.health()  # load the model before asking the user to speak
+
+    try:
+        click.echo(f"2. Microphone: {sd.query_devices(kind='input')['name']}")
+        with Microphone() as mic:
+            click.echo("   Stay quiet for 2 seconds…")
+            _, quiet = mic.record(2)
+            click.echo(f"   >>> Now say {wake_word!r} a few times (5 seconds) <<<")
+            audio, loud = mic.record(5)
+    except Exception as exc:
+        raise click.ClickException(f"Microphone: {exc}") from exc
+    noise = sorted(quiet)[len(quiet) // 2]
+    click.echo(
+        f"3. Level: quiet {noise:.0f}, speaking {max(loud):.0f} "
+        f"(needs quiet < {_SILENCE_THRESHOLD} < speaking)"
+    )
+    for language in ("en", None):
+        text = backend.transcribe(audio, format="wav", language=language).text.strip()
+        matched = "yes" if match_wake_word(text, wake_word) is not None else "NO"
+        click.echo(f"4. Heard ({language or 'auto'}): {text!r}  wake word: {matched}")
+
+
 __all__ = ["listen", "mark_ready"]

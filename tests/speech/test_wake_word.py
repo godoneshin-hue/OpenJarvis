@@ -51,6 +51,7 @@ class _Mic:
         self.heard = iter(heard)
         self.pending = pending
         self.cleared = 0
+        self.loudest = 0.0
 
     def __enter__(self):
         return self
@@ -406,3 +407,28 @@ def test_confirm_by_voice(monkeypatch, answers, confirmed, asked):
     result = _voice_chat.confirm_by_voice("엄마에게 보낼까요?", MagicMock(), session)
     assert result is confirmed
     assert speak.call_count == asked
+
+
+@pytest.mark.parametrize("miss", [None, ""])
+def test_a_missed_request_is_asked_for_once_more(monkeypatch, chime, miss):
+    ask_again, log = Mock(), []
+    mic = _Mic(["hey", miss, "틀어줘"])
+    assert _listen(monkeypatch, mic, ask_again=ask_again, report=log.append) == "틀어줘"
+    ask_again.assert_called_once()
+    chime.assert_called_once()
+    assert any("nothing" in line or "No words" in line for line in log)
+
+    ask_again.reset_mock()
+    mic = _Mic(["hey", miss, miss, "무시", "hey 안녕"])
+    assert _listen(monkeypatch, mic, ask_again=ask_again) == "안녕"
+    ask_again.assert_called_once()
+
+
+def test_steady_noise_does_not_keep_the_recording_going():
+    mic = voice_io.Microphone()
+    voice, noise = (struct.pack("1024h", *([v] * 1024)) for v in (8000, 700))
+    for chunk in [voice] * 10 + [noise] * 200:
+        mic._chunks.put(chunk)
+    heard = mic.utterance(silence_seconds=1.2)
+    assert len(heard) / 32000 < 2.5
+    assert mic.loudest == 8000

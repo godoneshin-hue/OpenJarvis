@@ -21,7 +21,8 @@ _LONE_WORD_WAV_BYTES = 3 * 32000
 _REQUEST_SILENCE_SECONDS = 1.2
 # The longer trailing silence of a request leaves the same room for one word.
 _REPEATED_WAKE_WAV_BYTES = int(2.3 * 32000)
-_REQUEST_START_SECONDS = 6.0
+_REQUEST_START_SECONDS = 10.0
+_REQUEST_MAX_SECONDS = 20.0
 
 
 def match_wake_word(text: str, wake_word: str) -> Optional[str]:
@@ -39,6 +40,8 @@ def wait_for_request(
     awake: bool = False,
     on_wake: Callable[[], None] = lambda: None,
     acknowledge: Optional[Callable[[], None]] = None,
+    ask_again: Optional[Callable[[], None]] = None,
+    report: Callable[[str], None] = lambda message: None,
 ) -> str:
     """Block until the wake word and a request are heard; return the request.
 
@@ -47,12 +50,17 @@ def wait_for_request(
 
     *acknowledge* tells the user to speak; a tone by default.
 
+    *ask_again* tells the user that the request was not understood; it is then
+    listened for once more. *report* gets progress messages for a log.
+
     With *awake* the first request needs no wake word. Speech without the wake
     word is discarded.
     """
+    missed = False
     with Microphone() as mic:
         while True:
             if not awake:
+                missed = False
                 heard = mic.utterance(silence_seconds=_WAKE_SILENCE_SECONDS)
                 assert heard is not None  # only a start_timeout returns None
                 maybe_lone = len(heard) <= _LONE_WORD_WAV_BYTES
@@ -70,14 +78,18 @@ def wait_for_request(
             # Someone who kept talking while the wake word was transcribed must
             # not lose words to the answer.
             if not mic.speech_pending():
-                (acknowledge or play_chime)()
+                (ask_again if missed and ask_again else acknowledge or play_chime)()
                 mic.clear()
             heard = mic.utterance(
                 silence_seconds=_REQUEST_SILENCE_SECONDS,
                 start_timeout=_REQUEST_START_SECONDS,
+                max_seconds=_REQUEST_MAX_SECONDS,
             )
             if heard is None:
+                report(f"Heard nothing (loudest: {mic.loudest:.0f}).")
+                awake = missed = ask_again is not None and not missed
                 continue
+            report(f"Heard {len(heard) / 32000:.0f} seconds. Recognizing…")
             # People call again when they did not notice a reaction. That is not
             # a request: answer with the chime instead of going back to sleep.
             if (
@@ -92,7 +104,11 @@ def wait_for_request(
                 request = text
             if request:
                 return request
-            awake = bool(text)
+            if text:  # just the wake word
+                awake = True
+                continue
+            report("No words recognized.")
+            awake = missed = ask_again is not None and not missed
 
 
 __all__ = ["match_wake_word", "wait_for_request"]

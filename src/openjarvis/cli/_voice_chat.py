@@ -284,6 +284,13 @@ def failure_reply(user_input: str) -> str:
     return _FAILURE_REPLIES.get(detect_language(user_input), _FAILURE_REPLIES["en"])
 
 
+_ASK_AGAIN = {
+    "ko": "잘 못 들었어요. 다시 말해 주세요.",
+    "ja": "聞き取れませんでした。もう一度お願いします。",
+    "en": "I didn't catch that. Please say it again.",
+}
+
+
 def read_voice_input(console: Any, session: VoiceSession) -> Optional[str] | object:
     """Accept a typed command/message, or record after an empty submission."""
     try:
@@ -378,6 +385,10 @@ def read_wake_input(
         )
         return result.text.strip()
 
+    def ask_again() -> None:
+        language = (session.get_stt_language() or "en").split(",")[0].strip()
+        speak(_ASK_AGAIN.get(language, _ASK_AGAIN["en"]), console, session)
+
     if not awake:
         console.print(f"[dim cyan]Say {_terminal_safe_text(wake_word)!r}…[/dim cyan]")
     while True:
@@ -388,6 +399,8 @@ def read_wake_input(
                 awake=awake,
                 on_wake=lambda: console.print("[dim cyan]Listening…[/dim cyan]"),
                 acknowledge=session.acknowledge_wake,
+                ask_again=ask_again,
+                report=lambda message: console.print(f"[dim]{message}[/dim]"),
             )
         except KeyboardInterrupt:
             return VOICE_EXIT

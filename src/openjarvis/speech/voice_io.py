@@ -22,6 +22,7 @@ _PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
 # followed by silence that may get lost instead of the last syllable.
 _PLAYBACK_TAIL_SECONDS = 0.4
 _MIN_SPEECH_CHUNKS = 3  # ~0.2 s; anything shorter is a click or a bump
+_QUIET_SHARE = 0.12  # of the loudest moment; softer sound does not count as speech
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
 
@@ -102,6 +103,7 @@ class Microphone:
         self._threshold = silence_threshold
         self._chunks: queue.Queue[bytes] = queue.Queue()
         self._stream = None
+        self.loudest = 0.0  # level reached during the last utterance() call
 
     def __enter__(self) -> "Microphone":
         try:
@@ -155,10 +157,13 @@ class Microphone:
         per_second = _SAMPLE_RATE / _CHUNK
         frames: deque[bytes] = deque(maxlen=_PRE_ROLL_CHUNKS)
         waited = 0
+        self.loudest = 0.0
         while True:
             chunk = self._next_chunk()
             frames.append(chunk)
-            if _rms(chunk) > self._threshold:
+            level = _rms(chunk)
+            self.loudest = max(self.loudest, level)
+            if level > self._threshold:
                 break
             waited += 1
             if start_timeout is not None and waited >= start_timeout * per_second:
@@ -171,7 +176,12 @@ class Microphone:
                 break
             chunk = self._next_chunk()
             speech.append(chunk)
-            quiet = 0 if _rms(chunk) > self._threshold else quiet + 1
+            level = _rms(chunk)
+            self.loudest = max(self.loudest, level)
+            # Next to a voice, a fan or music that alone passes the threshold is
+            # quiet. Otherwise the recording would not end with the sentence.
+            floor = max(self._threshold, self.loudest * _QUIET_SHARE)
+            quiet = 0 if level > floor else quiet + 1
         return _frames_to_wav(speech, _SAMPLE_RATE)
 
     def _next_chunk(self) -> bytes:

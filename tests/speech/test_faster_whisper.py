@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 from openjarvis.core.registry import SpeechRegistry
@@ -330,8 +331,22 @@ def test_language_list_favors_the_first(monkeypatch, detected, expected):
     monkeypatch.setitem(sys.modules, "faster_whisper", fake)
     model = _mock_model()
     model.detect_language.return_value = (*detected[0], detected)
+    model.feature_extractor.return_value = np.zeros((80, 10))
     with patch("openjarvis.speech.faster_whisper.WhisperModel", return_value=model):
         backend = FasterWhisperBackend(model_size="base", device="cpu")
         backend.transcribe(b"audio", language="ko, en,ja")
 
     assert model.transcribe.call_args.kwargs == {"language": expected}
+
+
+def test_the_same_audio_is_encoded_once():
+    from openjarvis.speech.faster_whisper import _reuse_last_encoding
+
+    model = _mock_model()
+    encode = model.encode
+    encode.side_effect = lambda features: object()
+    _reuse_last_encoding(model)
+    first = model.encode(np.zeros((80, 10)))
+    assert model.encode(np.zeros((80, 10))) is first
+    assert model.encode(np.ones((80, 10))) is not first
+    assert encode.call_count == 2

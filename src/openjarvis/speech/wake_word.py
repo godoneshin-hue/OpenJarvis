@@ -7,6 +7,7 @@ callers must make sure that backend is local.
 from __future__ import annotations
 
 import re
+import time
 from typing import Callable, Optional
 
 from openjarvis.speech.voice_io import Microphone, play_chime
@@ -18,9 +19,9 @@ _SPELLINGS = {
 _WAKE_SILENCE_SECONDS = 0.6
 # A clip this short (pre-roll and trailing silence included) may be a lone word.
 _LONE_WORD_WAV_BYTES = 3 * 32000
-_REQUEST_SILENCE_SECONDS = 1.2
+_REQUEST_SILENCE_SECONDS = 0.9
 # The longer trailing silence of a request leaves the same room for one word.
-_REPEATED_WAKE_WAV_BYTES = int(2.3 * 32000)
+_REPEATED_WAKE_WAV_BYTES = int(2.0 * 32000)
 _REQUEST_START_SECONDS = 10.0
 _REQUEST_MAX_SECONDS = 20.0
 
@@ -98,7 +99,9 @@ def wait_for_request(
             ):
                 awake = True
                 continue
+            started = time.monotonic()
             text = transcribe(heard, False)
+            report(f"Recognized in {time.monotonic() - started:.1f} s.")
             request = match_wake_word(text, wake_word)
             if request is None:
                 request = text

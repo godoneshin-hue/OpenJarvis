@@ -28,6 +28,30 @@ logger = logging.getLogger(__name__)
 _OTHER_LANGUAGE_MIN_PROBABILITY = 0.75
 
 
+def _reuse_last_encoding(model: WhisperModel) -> WhisperModel:
+    """Make *model* encode the same audio only once in a row.
+
+    Encoding takes most of the time on a CPU, and both detecting the language and
+    transcribing need it.
+    """
+    encode = model.encode
+    last: Optional[tuple] = None
+
+    def encode_once(features):
+        import numpy as np  # comes with faster-whisper; not a core dependency
+
+        nonlocal last
+        known = last
+        if known is not None and np.array_equal(known[0], features):
+            return known[1]
+        encoded = encode(features)
+        last = (features, encoded)
+        return encoded
+
+    model.encode = encode_once
+    return model
+
+
 def _pick_language(model: WhisperModel, path: str, languages: list[str]) -> str:
     """Choose among *languages*, favoring the first one."""
     main, *others = languages
@@ -35,7 +59,9 @@ def _pick_language(model: WhisperModel, path: str, languages: list[str]) -> str:
         return main
     from faster_whisper import decode_audio
 
-    _, _, detected = model.detect_language(audio=decode_audio(path))
+    # Without the last frame, as transcribe() does, so the encoding is reused.
+    features = model.feature_extractor(decode_audio(path))[..., :-1]
+    _, _, detected = model.detect_language(features=features)
     probability = dict(detected)
     other = max(others, key=lambda lang: probability.get(lang, 0.0))
     if probability.get(other, 0.0) >= _OTHER_LANGUAGE_MIN_PROBABILITY:
@@ -108,10 +134,12 @@ class FasterWhisperBackend(SpeechBackend):
                 )
                 raise ImportError(self._last_error)
             compute_type = self._resolve_compute_type()
-            self._model = WhisperModel(
-                self._model_size,
-                device=self._device,
-                compute_type=compute_type,
+            self._model = _reuse_last_encoding(
+                WhisperModel(
+                    self._model_size,
+                    device=self._device,
+                    compute_type=compute_type,
+                )
             )
         self._last_error = None
         return self._model
@@ -183,8 +211,10 @@ class FasterWhisperBackend(SpeechBackend):
                     )
                     # Cache the working CPU backend rather than failing on CUDA
                     # for every recording. Explicit device choices are respected.
-                    self._model = WhisperModel(
-                        self._model_size, device="cpu", compute_type="int8"
+                    self._model = _reuse_last_encoding(
+                        WhisperModel(
+                            self._model_size, device="cpu", compute_type="int8"
+                        )
                     )
                     self._device = "cpu"
                     self._compute_type = "int8"

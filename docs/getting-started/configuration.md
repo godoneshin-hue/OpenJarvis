@@ -1263,6 +1263,13 @@ In a noisy room, voices are told apart from fans and music. When others are talk
 say only the wake word first and wait for the answer: what is said after it in the
 same breath is ignored unless the wake word came first.
 
+If a television or other people are taken for you, run `jarvis listen voice` in a quiet
+moment and read four sentences aloud. After that, anybody can still call it, but
+requests, and the yes before a message is sent, are only taken from your voice, also
+while others go on talking. Similar voices can be mistaken for yours, so it is not a
+lock. It downloads a free 28 MB model once, saves a list of numbers in
+`~/.openjarvis/voice.json`, and keeps no recording. `jarvis listen voice --off` undoes it.
+
 If it does not react, run `jarvis listen test` to see what the microphone picks up
 and how each "computer" is understood. A longer wake word is recognized more reliably.
 

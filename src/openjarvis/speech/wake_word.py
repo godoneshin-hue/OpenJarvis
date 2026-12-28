@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from openjarvis.speech.voice_io import Microphone, play_chime
+
+if TYPE_CHECKING:
+    from openjarvis.speech.own_voice import OwnVoice
 
 # How Whisper writes the spoken word, depending on the language it detects.
 # These are regular expressions.
@@ -73,6 +76,7 @@ def wait_for_request(
     ask_again: Optional[Callable[[], None]] = None,
     report: Callable[[str], None] = lambda message: None,
     detect_speech: Optional[Callable[[bytes], float]] = None,
+    own_voice: Optional[OwnVoice] = None,
 ) -> str:
     """Block until the wake word and a request are heard; return the request.
 
@@ -88,6 +92,9 @@ def wait_for_request(
     *ask_again* tells the user that the request was not understood; it is then
     listened for once more. *report* gets progress messages for a log.
     *detect_speech* tells voices from other sound; see :class:`Microphone`.
+
+    With *own_voice*, requests of anybody else are ignored. Anybody can say the wake
+    word, which is too short to tell for sure who said it.
 
     With *awake* the first request needs no wake word. Speech without the wake
     word is discarded, and never reported.
@@ -131,7 +138,8 @@ def wait_for_request(
                     request = plain or ("" if request else None)
                 if request is None:
                     continue  # not even for the log: it was not for us
-                if request:
+                # If it may have been somebody else, listen for the user's voice.
+                if request and (own_voice is None or own_voice.may_say(heard[44:])):
                     on_request()
                     return request
             awake = False
@@ -139,13 +147,23 @@ def wait_for_request(
             # Always, even over other sound: silence looks like not being heard.
             (ask_again if missed and ask_again else acknowledge or play_chime)()
             mic.clear()  # including the answer itself
-            heard = mic.utterance(
-                silence_seconds=_REQUEST_SILENCE_SECONDS,
-                start_timeout=_REQUEST_START_SECONDS,
-                max_seconds=(
-                    _NOISY_REQUEST_MAX_SECONDS if mic.busy else _REQUEST_MAX_SECONDS
-                ),
-            )
+            if own_voice is None:
+                heard = mic.utterance(
+                    silence_seconds=_REQUEST_SILENCE_SECONDS,
+                    start_timeout=_REQUEST_START_SECONDS,
+                    max_seconds=(
+                        _NOISY_REQUEST_MAX_SECONDS if mic.busy else _REQUEST_MAX_SECONDS
+                    ),
+                )
+            else:
+                heard = mic.utterance_by(
+                    own_voice.speaks,
+                    silence_seconds=_REQUEST_SILENCE_SECONDS,
+                    start_timeout=_REQUEST_START_SECONDS,
+                    max_seconds=_REQUEST_MAX_SECONDS,
+                )
+                if heard is None and mic.loudest > mic.threshold:
+                    report("Heard somebody, but not your voice.")
             if heard is None:
                 report(f"Heard nothing (loudest: {mic.loudest:.0f}).")
                 awake = missed = ask_again is not None and not missed

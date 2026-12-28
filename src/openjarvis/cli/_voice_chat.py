@@ -33,6 +33,7 @@ _YES = re.compile(
 _NO = re.compile(r"아니|안\s?돼|지\s?마|취소|\bno\b|cancel|don.?t|いいえ|やめ", re.I)
 _CONFIRM_START_SECONDS = 8.0
 _CONFIRM_SILENCE_SECONDS = 1.0
+_CONFIRM_MAX_SECONDS = 6.0
 _confirm_lock = threading.Lock()
 
 # Only local backends are warmed up with a real synthesis: for API backends
@@ -473,6 +474,7 @@ def read_wake_input(
 ) -> str | object:
     """Wait hands-free for *wake_word* and return the request spoken after it."""
     from openjarvis.speech import character
+    from openjarvis.speech.own_voice import own_voice
     from openjarvis.speech.voice_io import speech_detector
     from openjarvis.speech.wake_word import wait_for_request
 
@@ -521,6 +523,7 @@ def read_wake_input(
                 ask_again=ask_again,
                 report=lambda message: console.print(f"[dim]{message}[/dim]"),
                 detect_speech=speech_detector(),
+                own_voice=own_voice(),
             )
         except KeyboardInterrupt:
             return VOICE_EXIT
@@ -548,6 +551,7 @@ def _is_yes(answer: str) -> bool:
 def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool:
     """Ask *question* aloud; return True only for a clear spoken yes."""
     from openjarvis.speech import character
+    from openjarvis.speech.own_voice import own_voice
     from openjarvis.speech.voice_io import Microphone, speech_detector
     from openjarvis.speech.windows_tts import detect_language
 
@@ -564,10 +568,18 @@ def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool
             character.show("listening")
             # Opened after speaking, so it does not hear the question.
             with Microphone(detect_speech=speech_detector()) as mic:
-                heard = mic.utterance(
-                    silence_seconds=_CONFIRM_SILENCE_SECONDS,
-                    start_timeout=_CONFIRM_START_SECONDS,
-                )
+                if (voice := own_voice()) is None:
+                    heard = mic.utterance(
+                        silence_seconds=_CONFIRM_SILENCE_SECONDS,
+                        start_timeout=_CONFIRM_START_SECONDS,
+                    )
+                else:  # nobody else can agree for the user
+                    heard = mic.utterance_by(
+                        voice.may_say,
+                        silence_seconds=_CONFIRM_SILENCE_SECONDS,
+                        start_timeout=_CONFIRM_START_SECONDS,
+                        max_seconds=_CONFIRM_MAX_SECONDS,
+                    )
             character.show("thinking")
             if heard is None:
                 return False

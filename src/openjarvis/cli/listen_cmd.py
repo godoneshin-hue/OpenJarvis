@@ -29,6 +29,7 @@ _LISTENER_ENV = "OPENJARVIS_LISTENER"
 _DEFAULT_WAKE_WORD = "computer"
 _GEMINI_VARIABLE = "GEMINI_API_KEY"
 _GEMINI_KEY = re.compile(r"(?:AQ\.|AIza)[\w.\-]{20,}")
+_SHORTEST_SENTENCE_SECONDS = 1.8
 # The first start downloads the speech recognition model.
 _START_TIMEOUT_SECONDS = 300
 # None of these runs a command or deletes anything. Sending a message asks first.
@@ -364,6 +365,82 @@ def stop() -> None:
     console.print("[green]Stopped listening.[/green]")
 
 
+# Sentences with many different sounds, about 3 seconds each.
+_SENTENCES = {
+    "ko": (
+        "오늘 저녁에는 가족이랑 맛있는 떡볶이를 먹고 싶어.",
+        "내일 아침 일곱 시에 나를 꼭 깨워 줘.",
+        "요즘 재미있는 노래가 있으면 하나 틀어 줘.",
+        "학교 끝나고 친구랑 도서관에서 숙제할 거야.",
+    ),
+    "ja": (
+        "今日の夜は家族と美味しいご飯を食べたいです。",
+        "明日の朝七時に必ず起こしてください。",
+        "最近人気の面白い曲を一つかけてください。",
+        "学校のあと友達と図書館で宿題をします。",
+    ),
+    "en": (
+        "Tonight I would like to have a good dinner with my family.",
+        "Please wake me up at seven o'clock tomorrow morning.",
+        "Play me one of the songs that everybody likes these days.",
+        "After school I will do my homework at the library.",
+    ),
+}
+_MAX_TRIES = 12
+
+
+@listen.command()
+@click.option("--off", is_flag=True, help="Forget your voice; listen to everybody.")
+def voice(off: bool) -> None:
+    """Learn your voice, so that a television or others are not taken for you."""
+    from openjarvis.cli._voice_chat import VoiceSession
+    from openjarvis.speech.own_voice import PROFILE_FILE, Learner
+    from openjarvis.speech.voice_io import Microphone, speech_detector
+
+    if off:
+        PROFILE_FILE.unlink(missing_ok=True)
+        click.echo("Forgotten. It listens to everybody again.")
+        return
+    language = (VoiceSession().get_stt_language() or "en").split(",")[0].strip()
+    sentences = _SENTENCES.get(language, _SENTENCES["en"])
+    try:
+        click.echo("Getting ready… (the first time it downloads 28 MB)")
+        learner = Learner()
+        click.echo("Turn off the television and music. Read each sentence aloud:")
+        with Microphone(detect_speech=speech_detector()) as mic:
+            mic.record(1)  # what the room sounds like
+            wanted = list(range(len(sentences)))
+            for _ in range(_MAX_TRIES):
+                click.echo(f"\n   {sentences[wanted[0]]}")
+                mic.clear()
+                heard = mic.utterance(
+                    silence_seconds=1.0, start_timeout=10, max_seconds=10
+                )
+                seconds = (len(heard) - 44) / 32000 if heard else 0.0
+                if heard is None or seconds < _SHORTEST_SENTENCE_SECONDS:
+                    click.echo("   That was too short or too soft. Once more:")
+                    continue
+                learner.learn(wanted.pop(0), heard)
+                click.echo("   OK")
+                if not wanted:
+                    odd = learner.odd_one()
+                    if odd is None:
+                        break
+                    click.echo("   One did not sound like the others. Once more:")
+                    wanted.append(odd)
+            else:
+                raise RuntimeError(
+                    "the recordings differ too much. Is it quiet, and only you speak?"
+                )
+        learner.save()
+    except Exception as exc:
+        raise click.ClickException(f"Could not learn your voice: {exc}") from exc
+    click.echo(
+        "\nDone. Requests are only taken from your voice now. No recording was kept.\n"
+        "To undo: jarvis listen voice --off"
+    )
+
+
 @listen.command()
 @click.option("--off", is_flag=True, help="Remove the icon; do not start by itself.")
 @click.option("--name", default="OpenJarvis", show_default=True, help="Of the icon.")
@@ -559,6 +636,7 @@ def test(wake_word: str) -> None:
     import sounddevice as sd
 
     from openjarvis.cli._voice_chat import VoiceSession, transcribe_wake_word
+    from openjarvis.speech.own_voice import own_voice
     from openjarvis.speech.voice_io import Microphone, speech_detector
     from openjarvis.speech.wake_word import _WAKE_SILENCE_SECONDS, match_wake_word
 
@@ -575,6 +653,7 @@ def test(wake_word: str) -> None:
     if getattr(backend, "backend_id", "") != "faster-whisper":
         raise click.ClickException("Local speech recognition is not available")
     backend.health()  # load the model before asking the user to speak
+    known = own_voice()
 
     try:
         click.echo(f"2. Microphone: {sd.query_devices(kind='input')['name']}")
@@ -609,6 +688,7 @@ def test(wake_word: str) -> None:
                 click.echo(
                     f"      {verdict}: {hinted!r}  plain: {plain.strip()!r}  "
                     f"{len(heard) / 32000:.1f}s"
+                    + (f"  your voice: {known.alike(heard[44:]):.2f}" if known else "")
                 )
                 mic.clear()
             click.echo("5. Clap twice within the next 5 seconds.")

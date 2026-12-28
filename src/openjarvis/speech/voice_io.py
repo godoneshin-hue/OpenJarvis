@@ -42,6 +42,10 @@ _SPEECH_CHUNKS = 8  # ~0.5 s, what the speech detector looks at
 _SPEECH_PROBABILITY = 0.5
 _CARRY_CHUNKS = 16  # ~1 s repeated after a cut, which may be in the middle of a word
 _MAX_BACKLOG_CHUNKS = 234  # ~15 s
+_WHO_CHUNKS = 24  # ~1.5 s, what is needed to tell who speaks
+_WHO_STEP_CHUNKS = 6
+# Others go on talking when the user has finished. Shorter pauses are for thinking.
+_SOMEONE_ELSE_CHUNKS = 20
 _LOUD_PEAK = 16000  # softer recordings are amplified to this
 _MAX_GAIN = 20
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
@@ -319,6 +323,54 @@ class Microphone:
             )
             quiet = 0 if self._is_voice(level, floor) else quiet + 1
         return _frames_to_wav([_amplified(b"".join(speech))], _SAMPLE_RATE)
+
+    def utterance_by(
+        self,
+        speaks: Callable[[bytes, bool], bool],
+        *,
+        silence_seconds: float,
+        start_timeout: float,
+        max_seconds: float,
+    ) -> Optional[bytes]:
+        """Return what one person says as WAV, while others may go on talking.
+
+        *speaks* tells whether that person speaks in PCM audio, and is told whether
+        they did a moment ago. None if they do not start in time.
+        """
+        per_second = _SAMPLE_RATE / _CHUNK
+        chunks: list[bytes] = []
+        first = last = None
+        quiet = _WHO_CHUNKS
+        self.loudest = 0.0
+        while True:
+            chunk = self._next_chunk()
+            chunks.append(chunk)
+            threshold = self.threshold
+            level = self._level(chunk)
+            self.loudest = max(self.loudest, level)
+            floor = max(threshold, self.loudest * _QUIET_SHARE)
+            quiet = 0 if self._is_voice(level, floor) else quiet + 1
+            now = len(chunks)
+            if now % _WHO_STEP_CHUNKS == 0 and quiet < _WHO_CHUNKS // 2:
+                if speaks(b"".join(chunks[-_WHO_CHUNKS:]), first is not None):
+                    first = max(now - _WHO_CHUNKS, 0) if first is None else first
+                    last = now
+            if first is None or last is None:
+                if now >= start_timeout * per_second and quiet:
+                    return None
+                if now >= (start_timeout + 2) * per_second:
+                    return None
+                continue
+            if quiet >= silence_seconds * per_second:
+                last = now
+                break
+            if now - last >= _SOMEONE_ELSE_CHUNKS:
+                break
+            if now - first >= max_seconds * per_second:
+                last = now
+                break
+        speech = b"".join(chunks[first:last])
+        return _frames_to_wav([_amplified(speech)], _SAMPLE_RATE)
 
     def _next_chunk(self) -> bytes:
         try:

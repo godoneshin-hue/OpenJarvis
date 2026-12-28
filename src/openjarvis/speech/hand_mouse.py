@@ -50,8 +50,15 @@ _FINGERS = (  # a color for each, as in OpenPose; blue, green, red
 # reached with the hand still in view: left, top, right, bottom.
 _REACH = (0.2, 0.15, 0.8, 0.7)
 # Distance of thumb and index finger, relative to the size of the palm.
-_PINCH_NEAR = 0.55  # the pointer holds still, since pinching moves the fingertip
+# Pinching moves the fingertip, so the pointer holds still while the fingers approach
+# each other. It must not when they are only near each other, or for long: many people
+# point like that, and a finger that points at the camera looks folded.
+_PINCH_NEAR = 0.55
 _PINCH_FAR = 0.65  # it moves again
+_APPROACH = 0.1  # by this much within the following time
+_APPROACH_SECONDS = 0.5
+_HOLD_SECONDS = 0.5
+_HOLD_DISTANCE = 0.06  # of the hand, as a share of the screen
 _PINCH_BEGINS_SECONDS = 0.1  # before that, the fingertip already moves
 _PINCH_CLOSED = 0.33
 _PINCH_OPEN = 0.45
@@ -59,6 +66,7 @@ _PINCH_FRAMES = 2  # one alone may be a misreading; also for opening
 # A pinch that goes on and moves is a drag. Shares of the screen, and seconds.
 _DRAG_DISTANCE = 0.025
 _DRAG_SECONDS = 0.2
+_DROP_SECONDS = 0.25  # of open fingers that look like a fist
 # Length of the index finger, relative to the same: photos of fists gave 0.16 to
 # 0.25, and of pinches 0.62 to 0.78.
 _FOLDED = 0.4
@@ -102,9 +110,13 @@ TOGGLE, SOUND = b"t", b"s"
 _GA_ROOT = 2
 _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 _SWP_NOSIZE_NOZORDER_NOACTIVATE = 0x0001 | 0x0004 | 0x0010
+_REFUSED_MOVES = 30  # before it is worth a line in the log
 _DOUBLE_CLICK_SECONDS = 0.35  # less than Windows' usual limit
 _MB_ICONWARNING_TOPMOST = 0x30 | 0x40000
 _DESKTOP_CLASSES = ("Progman", "WorkerW")
+
+
+_refused = 0  # moves of the pointer in a row that Windows did not do
 
 
 class _Smooth:
@@ -156,6 +168,9 @@ class HandMouse:
         self._place = (0.0, 0.0)
         self._places: deque[tuple[float, float, float]] = deque(maxlen=30)
         self._held = False
+        self._hold_from: Optional[tuple[float, float, float]] = None
+        self._pinches: deque[tuple[float, float]] = deque(maxlen=30)
+        self._open_since: Optional[float] = None
         self._time = 0.0
         self._closed_frames = 0
         self._open_frames = 0
@@ -196,7 +211,12 @@ class HandMouse:
         if self._dragging:  # opening the fingers must not move what is dropped
             hold = pinch > _PINCH_OPEN
         else:
-            hold = fist or pinch < (_PINCH_FAR if self._held else _PINCH_NEAR)
+            knuckle = points[_INDEX_KNUCKLE]
+            hold = self._has_to_hold(
+                0.0 if fist else pinch,
+                knuckle[0] / size[0] / (right - left),
+                knuckle[1] / size[1] / (bottom - top),
+            )
         self._follow(x, y, seconds, hold=hold)
 
         click = False
@@ -205,10 +225,19 @@ class HandMouse:
         # The fingers of a moving hand can look like a fist.
         opened = pinch >= _PINCH_OPEN and not fist
         self._open_frames = self._open_frames + 1 if opened else 0
+        if pinch < _PINCH_OPEN:
+            self._open_since = None
+        elif self._open_since is None:
+            self._open_since = now
         if self._pinched:
-            if self._open_frames >= (_PINCH_FRAMES if self._pressed_at else 1):
+            if self._open_frames >= (_PINCH_FRAMES if self._pressed_at else 1) or (
+                self._pressed_at is not None
+                and self._open_since is not None
+                and now - self._open_since >= _DROP_SECONDS
+            ):
                 self._pinched = self._dragging = False
                 self._pressed_at = None
+                self._hold_from = None  # the fingers still move apart
         elif self._closed_frames >= _PINCH_FRAMES:
             self._pinched = click = True
             self._pressed_at = now, x, y
@@ -220,6 +249,31 @@ class HandMouse:
             pressed=self._pressed_at is not None,
             dragging=self._dragging,
         )
+
+    def _has_to_hold(self, pinch: float, x: float, y: float) -> bool:
+        """Whether the fingers are about to touch or part, of a hand at *x*, *y*."""
+        now = self._time
+        # The last one before that time stays, as pictures can be missing.
+        while len(self._pinches) > 1 and now - self._pinches[1][0] > _APPROACH_SECONDS:
+            self._pinches.popleft()
+        self._pinches.append((now, pinch))
+        if not self._held:
+            self._hold_from = None
+            farthest = max(pinch for _, pinch in self._pinches)
+            if pinch >= _PINCH_NEAR or farthest - pinch < _APPROACH:
+                return False
+        elif pinch >= _PINCH_FAR:
+            return False
+        if self._hold_from is None:
+            self._hold_from = now, x, y
+        since, from_x, from_y = self._hold_from
+        way = math.hypot(x - from_x, (y - from_y) * _SCREEN_SHAPE)
+        if self._pressed_at is None and (
+            now - since > _HOLD_SECONDS or way > _HOLD_DISTANCE
+        ):
+            self._pinches.clear()  # only coming even nearer counts from now on
+            return False
+        return True
 
     def _follow(self, x: float, y: float, seconds: float, *, hold: bool) -> None:
         """Move the pointer for a hand at *x*, *y*, unless it has to *hold* still."""
@@ -248,8 +302,22 @@ class HandMouse:
             behind /= max(way, 1e-9) * _LARGEST_OFFSET
             lag = (1 - share) * min(max(1 - behind, 0.0), 1.0)
             self._offset = across - (x - last_x) * lag, down - (y - last_y) * lag
+        self._offset = (
+            _within_reach(x, self._offset[0]),
+            _within_reach(y, self._offset[1]),
+        )
         self._place = x + self._offset[0], y + self._offset[1]
         self._places.append((self._time, *self._place))
+
+
+def _within_reach(hand: float, offset: float) -> float:
+    """Return *offset* without what would put the pointer beyond the screen.
+
+    Otherwise, the pointer would stay at the edge until the hand is back.
+    """
+    if offset > 0:
+        return min(offset, max(1 - hand, 0.0))
+    return max(offset, min(-hand, 0.0))
 
 
 class _Cursor:
@@ -318,18 +386,32 @@ def _screen_size() -> tuple[int, int]:
 
 
 def _move(x: int, y: int) -> None:
+    global _refused
     import win32api
+    import win32gui
 
-    win32api.SetCursorPos((x, y))
+    try:
+        win32api.SetCursorPos((x, y))
+        moved = win32api.GetCursorPos() == (x, y)
+    except win32api.error:  # for example while Windows asks for permission
+        moved = False
+    _refused = 0 if moved else _refused + 1
+    if _refused == _REFUSED_MOVES:
+        window = win32gui.GetForegroundWindow()
+        name = win32gui.GetClassName(window) if window else "none"
+        print(f"Windows does not move the pointer; window: {name}", flush=True)
 
 
 def _classes_at(x: int, y: int) -> tuple[str, str]:
     """Return the window classes at a point: of the control and of its window."""
     import win32gui
 
-    window = win32gui.WindowFromPoint((x, y))
-    root = win32gui.GetAncestor(window, _GA_ROOT)
-    return win32gui.GetClassName(window), win32gui.GetClassName(root)
+    try:
+        window = win32gui.WindowFromPoint((x, y))
+        root = win32gui.GetAncestor(window, _GA_ROOT)
+        return win32gui.GetClassName(window), win32gui.GetClassName(root)
+    except win32gui.error:  # it has just closed
+        return "", ""
 
 
 class _Button:
@@ -392,10 +474,13 @@ def _own_window_at(x: int, y: int) -> Optional[tuple[int, int, int]]:
     import win32gui
     import win32process
 
-    root = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), _GA_ROOT)
-    if win32process.GetWindowThreadProcessId(root)[1] != os.getpid():
+    try:
+        root = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), _GA_ROOT)
+        if win32process.GetWindowThreadProcessId(root)[1] != os.getpid():
+            return None
+        left, top, _, _ = win32gui.GetWindowRect(root)
+    except win32gui.error:
         return None
-    left, top, _, _ = win32gui.GetWindowRect(root)
     return root, left, top
 
 

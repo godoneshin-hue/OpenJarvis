@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import sys
 import threading
@@ -65,6 +66,68 @@ def test_what_must_not_click():
     assert not any(p.click for p in _feed(mouse, fist, 1.0))
     mouse.lost()
     assert not any(p.click for p in _feed(mouse, closed, 2.0))
+
+
+@pytest.mark.parametrize(
+    ("gap", "fist"),
+    [(0.5, False), (0.4, False), (0.62, False), (0.8, True), (0.2, True)],
+)
+def test_the_pointer_never_stops_for_good(gap, fist):
+    """A thumb near the index finger, or one that points at the camera, is no pinch."""
+    mouse = HandMouse()
+    _feed(mouse, [_hand(300, 200)] * 10)
+    moving = [
+        _hand(300 + 80 * math.sin(i / 10), 200, gap, fist=fist) for i in range(150)
+    ]
+    places = [p.x for p in _feed(mouse, moving, 1.0)]
+    still = [a == b for a, b in zip(places, places[1:])]
+    assert not any(still[20:]) and sum(still) < 10
+    # From there, a pinch still clicks, and holds the pointer meanwhile.
+    if not fist:
+        _feed(mouse, [_hand(300, 200, gap)] * 20, 7.0)
+        pinch = [_hand(300, 200 + 5 * i, max(gap - 0.12 * i, 0.1)) for i in range(6)]
+        pointers = _feed(mouse, pinch, 8.0)
+        assert sum(p.click for p in pointers) == 1
+        assert max(p.y for p in pointers) - min(p.y for p in pointers) < 0.03
+
+
+def test_the_pointer_leaves_the_edge_as_soon_as_the_hand_turns_back():
+    mouse = HandMouse()
+    _feed(mouse, [_hand(300, 200)] * 10)
+    mouse._offset = (0.5, 0.0)  # the hand went on while the pointer was held
+    _feed(mouse, [_hand(300 + 4 * i, 200) for i in range(50)], 1.0)
+    back = _feed(mouse, [_hand(496 - 6 * i, 200) for i in range(12)], 3.0)
+    assert back[0].x > 0.9 and back[-1].x < 0.9
+
+
+def test_open_fingers_that_look_like_a_fist_drop_after_a_moment():
+    mouse = HandMouse()
+    _feed(mouse, [_hand(300, 200)] * 10)
+    assert _feed(mouse, [_hand(300, 200, 0.2)] * 5, 1.0)[-1].pressed
+    opened = _feed(mouse, [_hand(300, 200, 0.9, fist=True)] * 12, 1.2)
+    assert opened[2].pressed and not opened[-1].pressed
+
+
+def test_a_pointer_that_windows_does_not_move_is_logged_once(monkeypatch, capsys):
+    class Refused(Exception):
+        pass
+
+    def refuse(place):
+        raise Refused
+
+    api = SimpleNamespace(error=Refused, SetCursorPos=refuse, GetCursorPos=None)
+    gui = SimpleNamespace(
+        GetForegroundWindow=lambda: 7, GetClassName=lambda window: "AdminApp"
+    )
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setattr(hand_mouse, "_refused", 0)
+    for _ in range(100):
+        hand_mouse._move(1, 2)
+    assert capsys.readouterr().out.count("AdminApp") == 1
+    api.SetCursorPos, api.GetCursorPos = lambda place: None, lambda: (1, 2)
+    hand_mouse._move(1, 2)
+    assert hand_mouse._refused == 0
 
 
 def test_a_resting_hand_holds_the_pointer_still():

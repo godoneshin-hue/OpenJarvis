@@ -148,7 +148,9 @@ class Microphone:
 
     *silence_threshold* is the most that is needed to count as speech. In a quiet
     room less is enough, and with *detect_speech* (see :func:`speech_detector`)
-    a room that is louder than that does not count as speech itself.
+    a room that is louder than that does not count as speech itself. In a quiet
+    room the detector is not needed, and it can miss a voice that the microphone's
+    own noise reduction has altered.
 
     *on_audio* of the class also gets everything any microphone records.
     """
@@ -239,7 +241,8 @@ class Microphone:
         if self._detect_speech is None:
             return True
         if self._detect_speech(b"".join(self._recent)) <= _SPEECH_PROBABILITY:
-            return False
+            # If this goes on, the room becomes noisy.
+            return len(self._noises) > _NOISE_MIN_CHUNKS and not self.noisy
         self._noises.pop()  # added by _level(); a long sentence is not noise
         return True
 

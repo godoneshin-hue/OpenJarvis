@@ -1,4 +1,4 @@
-"""Wallpaper that follows the state of the hands-free assistant."""
+"""The character that follows the state of the hands-free assistant."""
 
 from __future__ import annotations
 
@@ -13,10 +13,12 @@ from click.testing import CliRunner
 from PIL import Image
 
 from openjarvis.cli import listen_cmd
-from openjarvis.speech import character
+from openjarvis.speech import character, character_window, voice_io
 
-# Size, corner above the taskbar, scaling, pixels for each unit of the mouse.
-_SCREEN = (1000, 900), (1000, 840), 2.0, 2.0
+
+class _NoCamera:
+    def hear(self, sound):
+        pass
 
 
 @pytest.fixture
@@ -30,12 +32,10 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_get_wallpaper", lambda: shown[-1])
     monkeypatch.setattr(character, "_set_wallpaper", shown.append)
     monkeypatch.setattr(character, "_wanted", None)
-    monkeypatch.setattr(character, "_screen", lambda: _SCREEN)
-    monkeypatch.setattr(character, "_desktop_color", lambda: (0, 0, 255))
-    monkeypatch.setattr(character, "_clicked_at", lambda: None)
-    monkeypatch.setattr("openjarvis.speech.clap.watch", lambda *args: None)
-    monkeypatch.setattr(character, "_spot", None)
+    monkeypatch.setattr(character, "_PLACE_FILE", directory / "place.json")
     monkeypatch.setattr(character, "_camera", None)
+    monkeypatch.setattr(character, "_CameraProcess", _NoCamera)
+    monkeypatch.setattr(voice_io.Microphone, "on_audio", lambda self, data: None)
     monkeypatch.setattr(character.atexit, "register", lambda function: None)
     windows = SimpleNamespace(platform="win32")
     monkeypatch.setattr(character, "sys", windows)
@@ -63,14 +63,14 @@ def _show(desktop, state, count):
 def test_wallpaper_follows_the_state_and_comes_back(desktop, tmp_path):
     _choose(tmp_path, "listening", "speaking")
     character.start()
-    assert _show(desktop, "idle", 2) == "mine.jpg"
-    assert _show(desktop, "listening", 3) == "listening.png"
-    assert _show(desktop, "thinking", 3) == "listening.png"
-    assert _show(desktop, "speaking", 4) == "speaking.png"
+    assert _show(desktop, "idle", 1) == "mine.jpg"
+    assert _show(desktop, "listening", 2) == "listening.png"
+    assert _show(desktop, "thinking", 2) == "listening.png"
+    assert _show(desktop, "speaking", 3) == "speaking.png"
     character.restore()
     assert desktop[-1] == desktop[0]
     character.restore()
-    assert len(desktop) == 5
+    assert len(desktop) == 4
 
 
 def test_nothing_changes_without_pictures(desktop):
@@ -134,28 +134,40 @@ def test_file_dialog(monkeypatch, cancelled):
     assert listen_cmd._pick_picture("1/4") == expected
 
 
-@pytest.mark.parametrize("wallpaper", [(0, 255, 0), None])
-def test_cutout_is_drawn_on_the_users_wallpaper(desktop, tmp_path, wallpaper):
-    if wallpaper:
-        Image.new("RGB", (400, 400), wallpaper).save(tmp_path / "mine.jpg")
-    else:
-        desktop.append("")  # a plain color
+def test_a_cutout_is_shown_in_a_window_and_the_wallpaper_stays(
+    desktop, tmp_path, monkeypatch
+):
+    pictures = []
+
+    class Window:
+        def __init__(self, place_file, on_click):
+            assert on_click is character.toggle_camera
+
+        def show(self, picture):
+            pictures.append(picture and picture.name)
+
+    monkeypatch.setattr(character_window, "CharacterWindow", Window)
     cutout = tmp_path / "cutout.png"
-    image = Image.new("RGBA", (100, 100), (255, 0, 0, 255))
-    image.paste((0, 0, 0, 0), (0, 0, 100, 50))
-    image.save(cutout)
-    character.choose("listening", cutout)
+    Image.new("RGBA", (10, 10), (255, 0, 0, 128)).save(cutout)
+    for state in ("idle", "listening"):
+        character.choose(state, cutout)
+    _choose(tmp_path, "speaking")  # not transparent
     character.start()
-    name = _show(desktop, "listening", len(desktop) + 1)
-    assert name.startswith("listening-drawn-")
-    with Image.open(desktop[-1]) as shown:
-        assert shown.size == _SCREEN[0]
-        below, above, taskbar = (
-            shown.getpixel(place) for place in ((800, 790), (800, 690), (800, 860))
-        )
-    assert below[0] > 240
-    for pixel in (above, taskbar):
-        assert pixel[1 if wallpaper else 2] > 240 and pixel[0] < 15
+    for state in ("idle", "listening", "idle"):
+        _show(desktop, state, 1)
+    assert pictures == ["idle.png", "listening.png", "idle.png"]
+    assert _show(desktop, "speaking", 2) == "speaking.png"
+    assert _show(desktop, "idle", 3) == "mine.jpg"
+    assert pictures[3:] == [None, "idle.png"]
+
+
+def test_pixels_for_windows(tmp_path):
+    image = Image.new("RGBA", (40, 20), (255, 100, 0, 128))
+    image.save(tmp_path / "a.png")
+    pixels, size = character_window._pixels(tmp_path / "a.png", 10)
+    assert size == (20, 10) and len(pixels) == 20 * 10 * 4
+    # Blue, green, and red, each already multiplied by the transparency.
+    assert list(pixels[:4]) == pytest.approx([0, 50, 128, 128], abs=1)
 
 
 def test_saved_copy_of_the_original_is_not_taken_for_one_of_ours(desktop, tmp_path):
@@ -167,28 +179,25 @@ def test_saved_copy_of_the_original_is_not_taken_for_one_of_ours(desktop, tmp_pa
 
 
 @pytest.mark.parametrize("changed_by_user", [False, True])
-def test_working_copy_of_ours_is_not_taken_for_the_original(
-    desktop, tmp_path, changed_by_user
-):
-    """The PC was turned off while the character was shown."""
-    cutout = tmp_path / "cutout.png"
-    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(cutout)
-    character.choose("idle", cutout)
-    saved = character._DIRECTORY / "original.jpg"
-    Image.new("RGB", (400, 400), (0, 255, 0)).save(saved)
-    ours = character._draw(character._chosen("idle"), str(saved))
-    character._ORIGINAL_FILE.write_text(json.dumps({"path": str(saved)}))
+def test_wallpaper_of_an_earlier_version_is_removed(desktop, tmp_path, changed_by_user):
+    """That version drew the character on it, and the PC was turned off meanwhile."""
+    directory = character._DIRECTORY
+    directory.mkdir()
+    drawn = directory / "idle-drawn-1.jpg"
+    Image.new("RGB", (400, 400), (0, 255, 0)).save(drawn)
+    (directory / "original.jpg").write_bytes(b"theme picture")
+    saved = str(directory / "original.jpg")
+    character._ORIGINAL_FILE.write_text(json.dumps({"path": saved}))
     working_copy = tmp_path / "TranscodedWallpaper"
     if changed_by_user:
         Image.new("RGB", (400, 400), (0, 0, 255)).save(working_copy, "JPEG")
     else:
-        working_copy.write_bytes(ours.read_bytes())
+        working_copy.write_bytes(drawn.read_bytes())
     desktop.append(str(working_copy))
     character.start()
-    _show(desktop, "idle", 3)
-    with Image.open(character._original()) as original:
-        pixel = original.getpixel((390, 390))
-    assert pixel[2 if changed_by_user else 1] > 240 and pixel[0] < 15
+    _show(desktop, "idle", 2 if changed_by_user else 3)
+    assert desktop[-1] == (str(working_copy) if changed_by_user else saved)
+    assert not drawn.exists() and not character._ORIGINAL_FILE.exists()
 
 
 def test_pictures_from_a_zip(desktop, tmp_path):

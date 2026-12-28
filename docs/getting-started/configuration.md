@@ -1230,16 +1230,17 @@ To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 Say "computer, stop listening" to stop it without a terminal. Starting it again
 needs `jarvis listen start`.
 
-On Windows, `jarvis listen pictures` lets you choose wallpapers that show whether
+On Windows, `jarvis listen pictures` lets you choose pictures that show whether
 it is waiting, listening, thinking, speaking, or did not understand you. PNG cutouts
-with a transparent background are drawn on your own wallpaper, as large as a desktop icon. Skipped ones use the picture for
-listening, or your own wallpaper, which comes back when listening stops.
+with a transparent background are shown as large as a desktop icon, above other
+windows; drag the character to where you want it. Other pictures become the wallpaper.
+Your own comes back when listening stops. Skipped ones use the picture for listening.
 `jarvis listen pictures --off` removes them.
 
-A click on such a cutout turns the camera on, and another click turns it off. Two claps
+A click on the character turns the camera on, and another click turns it off. Two claps
 open it in full size; `jarvis listen clap` shows how the microphone hears them. Your hand
 then moves the mouse pointer: point with the index finger, and touch it with the thumb
-to click. Slow movements are more precise. A window shows your hands. Clap to make it fill
+to click there. Slow movements are more precise. A window shows your hands. Clap to make it fill
 the screen, where a pinch does not click, and again to shrink it. Closing it, pressing
 Esc, or a minute without a hand turns the camera off. Pictures and sound are not saved or sent.
 This needs `uv sync --inexact --extra hand` once; `jarvis listen hand` does the same

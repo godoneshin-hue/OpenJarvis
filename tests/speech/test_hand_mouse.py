@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import sys
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from openjarvis.speech import character, hand_mouse
+from openjarvis.speech import character, clap, hand_mouse
 from openjarvis.speech.hand_mouse import HandMouse
 
 
@@ -16,6 +19,7 @@ def _hand(x, y, gap=1.0, fist=False):
     """A hand whose index finger is at *x*, *y*; *gap* is relative to the palm."""
     points = [(x, y + 150.0)] * 21
     points[5] = (x, y + 50)  # the palm is 100 long
+    points[17] = (x + 60, y + 70)
     points[8] = (x, y + (40 if fist else 0))
     points[4] = (x + gap * 100, points[8][1])
     return points
@@ -158,7 +162,7 @@ def test_icons_are_opened_and_buttons_are_clicked(monkeypatch, classes, clicks):
     events = []
     api = SimpleNamespace(mouse_event=lambda *event: events.append(event[0]))
     monkeypatch.setitem(hand_mouse.sys.modules, "win32api", api)
-    monkeypatch.setattr(hand_mouse, "root_class_at", lambda x, y: classes)
+    monkeypatch.setattr(hand_mouse, "_classes_at", lambda x, y: classes)
     hand_mouse._click(1, 2)
     assert events == [2, 4] * clicks
 
@@ -184,31 +188,115 @@ def test_only_the_expected_model_is_used(monkeypatch, tmp_path):
     assert hand_mouse._model() == b"model"
 
 
-@pytest.mark.parametrize(
-    ("place", "window", "expected"),
-    [
-        ((95, 90), "WorkerW", True),
-        ((95, 90), "Chrome_WidgetWin_1", False),
-        ((50, 50), "Progman", False),
-    ],
-)
-def test_a_click_must_be_on_the_visible_character(monkeypatch, place, window, expected):
-    monkeypatch.setattr(character, "_spot", (90, 80, 100, 100))
-    monkeypatch.setattr(hand_mouse, "root_class_at", lambda x, y: ("", window))
-    assert character._is_on_character(*place) == expected
-
-
-def test_the_character_turns_the_camera_on_and_off(monkeypatch, tmp_path):
+def test_the_camera_process_gets_clicks_and_sound_and_starts_again(
+    monkeypatch, tmp_path
+):
+    echo = """if True:
+        import sys
+        from openjarvis.speech.hand_mouse import _MESSAGE
+        for _ in range(2):
+            kind, length = _MESSAGE.unpack(sys.stdin.buffer.read(_MESSAGE.size))
+            print(kind.decode(), sys.stdin.buffer.read(length).decode(), flush=True)
+    """
     monkeypatch.setattr(character, "DEFAULT_CONFIG_DIR", tmp_path)
-    monkeypatch.setattr(character, "_camera", None)
-    sleeper = [hand_mouse.sys.executable, "-c", "import time; time.sleep(60)"]
-    monkeypatch.setattr(hand_mouse, "command", lambda parent, full: sleeper)
-    character.toggle_camera()
-    process = character._camera
-    assert process.poll() is None
-    character.toggle_camera()
-    assert process.wait(timeout=5) is not None
-    assert character._camera is None
+    monkeypatch.setattr(hand_mouse, "command", lambda: [sys.executable, "-c", echo])
+    camera = character._CameraProcess()
+    camera.hear(b"noise")
+    camera.toggle()
+    deadline = time.monotonic() + 10
+    while camera._process is None or camera._process.poll() is None:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert (tmp_path / "camera.log").read_text().split() == ["s", "noise", "t"]
+    ended = camera._process
+    camera.hear(b"noise")  # not a reason to start it again
+    camera.toggle()
+    while camera._process is ended:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    camera._process.stdin.close()  # as when the assistant ends
+    assert camera._process.wait(timeout=10) is not None
+
+
+def _requests(monkeypatch, busy=False):
+    """Requests from a pipe, with a clap for each message that has a sound in it."""
+
+    class Detector:
+        def __init__(self, classify, *, twice):
+            self.needed, self.heard = (b"two" if twice else b"one"), 0
+
+        def feed_pcm(self, pcm):
+            return pcm == self.needed
+
+    monkeypatch.setattr(clap, "ClapDetector", Detector)
+    monkeypatch.setattr(clap, "hands_are_busy", lambda: busy)
+    read, write = os.pipe()
+    requests = hand_mouse._Requests(os.fdopen(read, "rb"), lambda window: {})
+    return requests, os.fdopen(write, "wb", buffering=0)
+
+
+def _until(condition):
+    deadline = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def test_clicks_and_claps_turn_the_camera_on_and_off(monkeypatch):
+    requests, pipe = _requests(monkeypatch)
+    send = lambda *parts: pipe.write(hand_mouse.message(*parts))  # noqa: E731
+    send(hand_mouse.SOUND, b"one")
+    send(hand_mouse.TOGGLE)
+    assert requests.wait() is False
+    assert not requests.ended() and not requests.clapped()
+    send(hand_mouse.SOUND, b"one")
+    _until(requests.clapped)
+    assert not requests.clapped(), "each clap counts once"
+    send(hand_mouse.TOGGLE)
+    _until(requests.ended)
+    send(hand_mouse.SOUND, b"nothing")
+    threading.Timer(0.1, send, (hand_mouse.SOUND, b"two")).start()
+    assert requests.wait() is True
+    pipe.close()  # the assistant ended
+    _until(requests.ended)
+    assert requests.wait() is None
+
+
+def test_claps_do_not_count_while_typing(monkeypatch):
+    requests, pipe = _requests(monkeypatch, busy=True)
+    pipe.write(hand_mouse.message(hand_mouse.SOUND, b"two"))
+    pipe.close()
+    assert requests.wait() is None
+
+
+def test_a_camera_that_fails_is_explained_when_it_is_asked_for(monkeypatch):
+    explained, tries = [], []
+
+    def camera():
+        tries.append(True)
+        raise ImportError("mediapipe")
+
+    monkeypatch.setattr(hand_mouse, "HandCamera", camera)
+    monkeypatch.setattr(hand_mouse, "_explain", explained.append)
+    read, write = os.pipe()
+    with os.fdopen(write, "wb") as pipe:
+        pipe.write(hand_mouse.message(hand_mouse.TOGGLE))
+        pipe.flush()
+        threading.Timer(0.3, pipe.close).start()
+        hand_mouse.serve(os.fdopen(read, "rb"))
+    assert len(tries) == 2 and len(explained) == 1
+
+
+def test_a_palm_that_leans_towards_the_camera_still_clicks():
+    mouse = HandMouse()
+
+    def leaning(gap):
+        points = _hand(300, 200, gap)
+        points[0], points[17] = (300, 290), (380, 250)  # short, but as wide
+        return points
+
+    _feed(mouse, [leaning(1.0)] * 5)
+    assert any(p.click for p in _feed(mouse, [leaning(0.3)] * 3, 1.0))
 
 
 def test_the_second_hand_does_not_take_over_the_pointer():

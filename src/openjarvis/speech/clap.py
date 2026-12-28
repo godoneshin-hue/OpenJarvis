@@ -135,6 +135,13 @@ class ClapDetector:
         self._quiet_until = now + _PAUSE_CHUNKS
         return True
 
+    def feed_pcm(self, pcm: bytes) -> bool:
+        """Do the same for 16-bit samples, any number of chunks."""
+        samples, found = _samples(pcm), False
+        for start in range(0, len(samples) - _CHUNK + 1, _CHUNK):
+            found |= self.feed(samples[start : start + _CHUNK])
+        return found
+
     def _scores(self) -> Mapping[str, float]:
         np = self._np
         window = np.concatenate(self._sound)[-_WINDOW:]
@@ -232,10 +239,7 @@ def claps_in(
 ) -> bool:
     """Return whether a recording (16 kHz, mono, 16-bit) has two claps."""
     detector = ClapDetector(classifier(model), twice=True, report=report)
-    samples, found = _samples(pcm), False
-    for start in range(0, len(samples) - _CHUNK + 1, _CHUNK):
-        found |= detector.feed(samples[start : start + _CHUNK])
-    return found
+    return detector.feed_pcm(pcm)
 
 
 def _samples(data: bytes) -> Any:
@@ -244,7 +248,7 @@ def _samples(data: bytes) -> Any:
     return np.frombuffer(data, dtype="<i2").astype("float32") / 32768
 
 
-def _hands_are_busy() -> bool:
+def hands_are_busy() -> bool:
     """Whether a key or the mouse was used just now, so nobody can have clapped."""
     try:
         import win32api
@@ -253,35 +257,6 @@ def _hands_are_busy() -> bool:
     except ImportError:  # not Windows
         return False
     return 0 <= idle < _INPUT_SECONDS * 1000
-
-
-def watch(
-    model: Callable[[], bytes],
-    on_clap: Callable[[], None],
-) -> None:
-    """Call *on_clap* for two claps while the assistant's microphone is open.
-
-    It shares that microphone, so it does not hear the assistant's own replies.
-    It never returns, unless recognizing sounds is not possible.
-    """
-    from openjarvis.speech import voice_io
-
-    try:
-        detector = ClapDetector(classifier(model), twice=True)
-    except Exception:  # an optional package, or no network the first time
-        logger.warning("Cannot listen for claps", exc_info=True)
-        return
-    chunks: queue.Queue[bytes] = queue.Queue()
-    voice_io.Microphone.on_audio = staticmethod(chunks.put)
-    while True:
-        samples = _samples(chunks.get())
-        try:
-            for start in range(0, len(samples) - _CHUNK + 1, _CHUNK):
-                clapped = detector.feed(samples[start : start + _CHUNK])
-                if clapped and not _hands_are_busy():
-                    on_clap()
-        except Exception:
-            logger.warning("Could not react to a clap", exc_info=True)
 
 
 def listen(model: Callable[[], bytes]) -> Optional[ClapListener]:
@@ -293,4 +268,12 @@ def listen(model: Callable[[], bytes]) -> Optional[ClapListener]:
         return None
 
 
-__all__ = ["ClapDetector", "ClapListener", "claps_in", "is_clap", "listen", "watch"]
+__all__ = [
+    "ClapDetector",
+    "ClapListener",
+    "claps_in",
+    "classifier",
+    "hands_are_busy",
+    "is_clap",
+    "listen",
+]

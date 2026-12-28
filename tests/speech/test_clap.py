@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import sys
-import threading
-import time
 
 import numpy as np
 import pytest
@@ -83,41 +81,6 @@ def test_the_model_gets_soft_sounds_louder():
     assert heard == [pytest.approx(0.25)]
 
 
-def test_claps_reach_the_camera_through_the_assistants_microphone(monkeypatch):
-    from openjarvis.speech import voice_io
-
-    monkeypatch.setattr(voice_io.Microphone, "on_audio", lambda self, data: None)
-    monkeypatch.setattr(clap, "classifier", lambda model: lambda w: {"Hands": 0.5})
-    clapped = threading.Event()
-    threading.Thread(
-        target=clap.watch, args=(lambda: b"", clapped.set), daemon=True
-    ).start()
-    deadline = time.monotonic() + 5
-    while not isinstance(voice_io.Microphone.__dict__["on_audio"], staticmethod):
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    mic = voice_io.Microphone()
-    for peak in [300] * 6 + [20000] + [300] * 6 + [20000] + [300] * 6:
-        mic._received(np.full(1024, peak, "<i2").tobytes())
-    assert clapped.wait(5)
-    assert mic._chunks.qsize() == 20  # speech is still heard
-
-
-def test_two_claps_open_the_camera_only_when_it_is_off(monkeypatch):
-    from types import SimpleNamespace
-
-    from openjarvis.speech import character
-
-    opened = []
-    monkeypatch.setattr(character, "toggle_camera", lambda **kw: opened.append(kw))
-    monkeypatch.setattr(character, "_camera", SimpleNamespace(poll=lambda: None))
-    character._open_camera_large()
-    assert opened == []
-    monkeypatch.setattr(character, "_camera", None)
-    character._open_camera_large()
-    assert opened == [{"full": True}]
-
-
 @pytest.mark.parametrize(
     ("second", "gap", "scores", "expected"),
     [
@@ -145,6 +108,6 @@ def test_claps_while_typing_are_ignored(monkeypatch):
 
     api = SimpleNamespace(GetTickCount=lambda: 5000, GetLastInputInfo=lambda: 4800)
     monkeypatch.setitem(sys.modules, "win32api", api)
-    assert clap._hands_are_busy()
+    assert clap.hands_are_busy()
     api.GetLastInputInfo = lambda: 1000
-    assert not clap._hands_are_busy()
+    assert not clap.hands_are_busy()

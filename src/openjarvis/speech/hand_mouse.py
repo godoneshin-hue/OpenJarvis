@@ -1,23 +1,26 @@
 """Move the mouse pointer with a hand in front of the camera (Windows).
 
 A window shows the camera while it is on. Pictures are looked at on this computer
-only: none is saved or sent. Run as a module, so that a crash in the camera driver
-cannot end the voice assistant.
+only: none is saved or sent. The voice assistant runs this as a module, so that a crash
+in the camera driver cannot end it. That process gets ready with the camera off, and
+turns it on when the assistant asks or when it hears two claps.
 """
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import logging
 import math
+import os
+import queue
+import struct
 import sys
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import IO, Any, Callable, Mapping, Optional, Sequence
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 
@@ -32,6 +35,7 @@ _MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde
 
 # Points of a hand: https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker
 _WRIST, _THUMB_TIP, _INDEX_KNUCKLE, _INDEX_TIP = 0, 4, 5, 8
+_LITTLE_KNUCKLE = 17
 _PALM = (0, 1, 5, 9, 13, 17)
 _PALM_COLOR = (200, 200, 200)
 _FINGERS = (  # a color for each, as in OpenPose; blue, green, red
@@ -46,15 +50,17 @@ _FINGERS = (  # a color for each, as in OpenPose; blue, green, red
 # reached with the hand still in view: left, top, right, bottom.
 _REACH = (0.2, 0.15, 0.8, 0.7)
 # Distance of thumb and index finger, relative to the size of the palm.
-_PINCH_NEAR = 0.5  # the pointer holds still, since pinching moves the fingertip
-_PINCH_FAR = 0.6  # it moves again
+_PINCH_NEAR = 0.55  # the pointer holds still, since pinching moves the fingertip
+_PINCH_FAR = 0.65  # it moves again
 _PINCH_BEGINS_SECONDS = 0.1  # before that, the fingertip already moves
-_PINCH_CLOSED = 0.25
-_PINCH_OPEN = 0.4
+_PINCH_CLOSED = 0.33
+_PINCH_OPEN = 0.45
 _PINCH_FRAMES = 2  # one alone may be a misreading
 # Length of the index finger, relative to the same: photos of fists gave 0.16 to
 # 0.25, and of pinches 0.62 to 0.78.
 _FOLDED = 0.4
+# A palm that leans towards the camera looks shorter, but not narrower.
+_PALM_WIDTHS = 1.3
 
 # A slow hand moves the pointer less than its own way, to hit small things, and a
 # fast one all of it. Distances are shares of the screen's width.
@@ -82,11 +88,18 @@ _NO_HAND_SECONDS = 60.0
 _MISSED_SECONDS = 0.3  # a moving hand is missed in single pictures
 _NO_PICTURE_SECONDS = 5.0
 _ESC = 27
+_STARTING = "카메라 켜는 중…"
+_STARTING_FONT = "malgun.ttf"
+_CLICK_SECONDS = 0.3  # how long a click is shown
+
+# Messages from the voice assistant: a kind and the length of the content.
+_MESSAGE = struct.Struct("<cI")
+TOGGLE, SOUND = b"t", b"s"
 
 _GA_ROOT = 2
 _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
 _MB_ICONWARNING_TOPMOST = 0x30 | 0x40000
-DESKTOP_CLASSES = ("Progman", "WorkerW")
+_DESKTOP_CLASSES = ("Progman", "WorkerW")
 
 
 class _Smooth:
@@ -152,7 +165,11 @@ class HandMouse:
         def distance(a: int, b: int) -> float:
             return math.dist(points[a], points[b])
 
-        palm = max(distance(_WRIST, _INDEX_KNUCKLE), 1.0)
+        palm = max(
+            distance(_WRIST, _INDEX_KNUCKLE),
+            distance(_INDEX_KNUCKLE, _LITTLE_KNUCKLE) * _PALM_WIDTHS,
+            1.0,
+        )
         pinch = distance(_THUMB_TIP, _INDEX_TIP) / palm
         # In a fist the thumb is near the index finger, too.
         fist = distance(_INDEX_KNUCKLE, _INDEX_TIP) / palm < _FOLDED
@@ -278,7 +295,7 @@ def _move(x: int, y: int) -> None:
     win32api.SetCursorPos((x, y))
 
 
-def root_class_at(x: int, y: int) -> tuple[str, str]:
+def _classes_at(x: int, y: int) -> tuple[str, str]:
     """Return the window classes at a point: of the control and of its window."""
     import win32gui
 
@@ -291,8 +308,8 @@ def _click(x: int, y: int) -> None:
     """Click, or double-click where a single click only selects an icon."""
     import win32api
 
-    control, window = root_class_at(x, y)
-    icons = window in DESKTOP_CLASSES or (
+    control, window = _classes_at(x, y)
+    icons = window in _DESKTOP_CLASSES or (
         window == "CabinetWClass" and control == "DirectUIHWND"
     )
     for _ in range(2 if icons else 1):
@@ -392,10 +409,14 @@ def draw_hand(
     points: Sequence[tuple[float, float]],
     pinched: bool,
     depths: Optional[Sequence[float]] = None,
+    *,
+    clicked: bool = False,
 ) -> None:
     """Draw the surface, bones, and points of a hand onto *picture*.
 
-    With *depths* (smaller is nearer to the camera), near points are larger.
+    With *depths* (smaller is nearer to the camera), near points are larger. A ring
+    marks the tip of the index finger, which moves the pointer, and is filled for
+    a click.
     """
     import cv2
     import numpy as np
@@ -430,6 +451,10 @@ def draw_hand(
         size = max(round(size * scale), 2)
         cv2.circle(picture, place, size + 1, (255, 255, 255), -1, cv2.LINE_AA)
         cv2.circle(picture, place, size, color, -1, cv2.LINE_AA)
+    ring, color = max(round(26 * scale), 8), (0, 200, 0) if pinched else (0, 200, 255)
+    cv2.circle(
+        picture, places[_INDEX_TIP], ring, color, -1 if clicked else line, cv2.LINE_AA
+    )
 
 
 def leading_hand(
@@ -520,142 +545,298 @@ def _speed(times: Sequence[tuple[float, float]], size: tuple[int, int]) -> str:
     )
 
 
-def run(parent: Optional[int] = None, *, full: bool = False) -> None:
-    """Follow the hand until the window is closed or no hand is seen for a while.
+def _starting_picture() -> Any:
+    """Return what the window shows until the camera sends pictures."""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
 
-    A clap switches between a small window and the whole screen; *full* starts with
-    the latter. It also ends with the process *parent*, so the camera is never left on.
-    """
-    import cv2
-    import mediapipe
-    import psutil
-    from mediapipe.tasks.python import BaseOptions, vision
+    width, height = _CAMERA_SIZE
+    image = Image.new("RGB", _CAMERA_SIZE, (40, 40, 40))
+    text = _STARTING
+    try:
+        font = ImageFont.truetype(_STARTING_FONT, 72)
+    except OSError:  # not Windows
+        font, text = ImageFont.load_default(72), "Starting..."
+    ImageDraw.Draw(image).text(
+        (width / 2, height / 2), text, font=font, fill="white", anchor="mm"
+    )
+    return np.array(image)
 
-    from openjarvis.speech import clap
 
-    model = _model()
-    trackers: dict[int, Any] = {}
+class HandCamera:
+    """Everything that takes long to load, ready for turning the camera on."""
 
-    def tracker(number: int) -> Any:
+    def __init__(self) -> None:
+        import cv2  # noqa: F401
+        import mediapipe  # noqa: F401
+
+        self._model = _model()
+        self._trackers: dict[int, Any] = {}
+        self._started = time.monotonic()
+        self._stamp = -1
+        self._starting = _starting_picture()
+        self._tracker(1)
+
+    def _tracker(self, number: int) -> Any:
         """Return what finds up to *number* hands."""
-        if number not in trackers:
+        from mediapipe.tasks.python import BaseOptions, vision
+
+        if number not in self._trackers:
             options = vision.HandLandmarkerOptions(
-                base_options=BaseOptions(model_asset_buffer=model),
+                base_options=BaseOptions(model_asset_buffer=self._model),
                 running_mode=vision.RunningMode.VIDEO,
                 num_hands=number,
                 min_hand_detection_confidence=0.6,
                 min_tracking_confidence=0.6,
             )
-            trackers[number] = vision.HandLandmarker.create_from_options(options)
-        return trackers[number]
+            self._trackers[number] = vision.HandLandmarker.create_from_options(options)
+        return self._trackers[number]
 
-    owner = psutil.Process(parent) if parent else None
-    width, height = _screen_size()
-    mouse, cursor = HandMouse(), _Cursor()
-    claps = view = wrist = None
-    camera = _Camera()
-    try:
-        claps = clap.listen(sound_model)
-        tracker(1)  # get ready while the camera starts
-        started = last_hand = time.monotonic()
-        last_stamp = -1
+    def _find_hands(self, picture: Any, now: float, number: int) -> Any:
+        import cv2
+        import mediapipe
+
+        image = mediapipe.Image(
+            image_format=mediapipe.ImageFormat.SRGB,
+            data=cv2.cvtColor(picture, cv2.COLOR_BGR2RGB),
+        )
+        self._stamp = max(self._stamp + 1, int((now - self._started) * 1000))
+        found = self._tracker(number).detect_for_video(image, self._stamp)
+        return found.hand_landmarks
+
+    def follow(
+        self,
+        *,
+        full: bool = False,
+        clapped: Callable[[], bool] = lambda: False,
+        ended: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Turn the camera on and follow the hand.
+
+        It returns when the window is closed, no hand is seen for a while, or
+        *ended* says so. A clap switches between a small window and the whole
+        screen; *full* starts with the latter.
+        """
+        import cv2
+
+        width, height = _screen_size()
+        mouse, cursor = HandMouse(), _Cursor()
+        wrist = size = None
         times: list[tuple[float, float]] = []  # of each picture, and until it is used
-        while owner is None or owner.is_running():
-            news = camera.picture(_GLIDE_SECONDS)
-            if news is None:
-                cursor.glide()
-                continue
-            picture, now = news
-            if view is None:
-                view = _View((width, height))
-                last_hand = now
-                grow = full
-            picture = cv2.flip(picture, 1)
-            size = picture.shape[1], picture.shape[0]
-            image = mediapipe.Image(
-                image_format=mediapipe.ImageFormat.SRGB,
-                data=cv2.cvtColor(picture, cv2.COLOR_BGR2RGB),
-            )
-            last_stamp = max(last_stamp + 1, int((now - started) * 1000))
-            # Looking for a second hand takes longer than following the first.
-            finder = tracker(2 if view.full else 1)
-            found = finder.detect_for_video(image, last_stamp).hand_landmarks
-            hands = [[(p.x * size[0], p.y * size[1]) for p in hand] for hand in found]
-            if hands:
-                last_hand = now
-                leader = leading_hand([hand[_WRIST] for hand in hands], wrist)
-                wrist = hands[leader][_WRIST]
-                pointer = mouse.update(hands[leader], now, size)
-                # Nothing can be clicked under the full window.
-                if not view.full:
-                    place = (
-                        round(pointer.x * (width - 1)),
-                        round(pointer.y * (height - 1)),
-                    )
-                    cursor.aim(place, at_once=pointer.click)
-                    if pointer.click:
-                        _click(*place)
-                for number, hand in enumerate(hands):
-                    draw_hand(
-                        picture,
-                        hand,
-                        number == leader and pointer.pinched,
-                        [p.z for p in found[number]],
-                    )
-                times.append((now, time.monotonic() - now))
-                if len(times) == _REPORT_PICTURES:
-                    print(_speed(times, size), flush=True)
-            elif now - last_hand > _MISSED_SECONDS:
-                mouse.lost()
-                cursor.lost()
-                wrist = None
-                if now - last_hand > _NO_HAND_SECONDS:
+        clicked = -_CLICK_SECONDS
+        camera = _Camera()
+        try:
+            view = _View((width, height))
+            view.show(self._starting)
+            cv2.pollKey()
+            if full:
+                view.toggle(self._starting)
+            last_hand = None
+            while not ended():
+                news = camera.picture(_GLIDE_SECONDS)
+                if news is None:
+                    cursor.glide()
+                    if size is None and self._closed():
+                        return
+                    continue
+                picture, now = news
+                if last_hand is None:
+                    last_hand = now
+                picture = cv2.flip(picture, 1)
+                size = picture.shape[1], picture.shape[0]
+                # Looking for a second hand takes longer than following the first.
+                found = self._find_hands(picture, now, 2 if view.full else 1)
+                hands = [
+                    [(p.x * size[0], p.y * size[1]) for p in hand] for hand in found
+                ]
+                if hands:
+                    last_hand = now
+                    leader = leading_hand([hand[_WRIST] for hand in hands], wrist)
+                    wrist = hands[leader][_WRIST]
+                    pointer = mouse.update(hands[leader], now, size)
+                    # Nothing can be clicked under the full window.
+                    if not view.full:
+                        place = (
+                            round(pointer.x * (width - 1)),
+                            round(pointer.y * (height - 1)),
+                        )
+                        cursor.aim(place, at_once=pointer.click)
+                        if pointer.click:
+                            clicked = now
+                            _click(*place)
+                    for number, hand in enumerate(hands):
+                        draw_hand(
+                            picture,
+                            hand,
+                            number == leader and pointer.pinched,
+                            [p.z for p in found[number]],
+                            clicked=number == leader and now - clicked < _CLICK_SECONDS,
+                        )
+                    times.append((now, time.monotonic() - now))
+                    if len(times) == _REPORT_PICTURES:
+                        print(_speed(times, size), flush=True)
+                elif now - last_hand > _MISSED_SECONDS:
+                    mouse.lost()
+                    cursor.lost()
+                    wrist = None
+                    if now - last_hand > _NO_HAND_SECONDS:
+                        return
+                view.show(picture)
+                if clapped():
+                    cursor.lost()
+                    view.toggle(picture)
+                if self._closed():
                     return
-            view.show(picture)
-            if (claps is not None and claps.clapped()) or grow:
-                grow = False
-                cursor.lost()
-                view.toggle(picture)
-            # Unlike waitKey, this does not wait, which takes up to 16 ms on Windows.
-            if cv2.pollKey() & 0xFF == _ESC:
-                return
-            if cv2.getWindowProperty(_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
-                return
+        finally:
+            camera.close()
+            cv2.destroyAllWindows()
+            cv2.pollKey()
+
+    @staticmethod
+    def _closed() -> bool:
+        """Whether Esc was pressed or the window closed."""
+        import cv2
+
+        # Unlike waitKey, this does not wait, which takes up to 16 ms on Windows.
+        if cv2.pollKey() & 0xFF == _ESC:
+            return True
+        return cv2.getWindowProperty(_WINDOW, cv2.WND_PROP_VISIBLE) < 1
+
+
+def run() -> None:
+    """Turn the camera on now, with a microphone of its own to hear claps."""
+    from openjarvis.speech import clap
+
+    hand_camera = HandCamera()
+    claps = clap.listen(sound_model)
+    try:
+        hand_camera.follow(clapped=claps.clapped if claps else lambda: False)
     finally:
-        camera.close()
-        if claps is not None:
+        if claps:
             claps.close()
-        for tracker in trackers.values():
-            tracker.close()
-        cv2.destroyAllWindows()
 
 
-def command(parent: int, *, full: bool = False) -> list[str]:
-    """Return the command that runs this in a process of its own."""
-    options = ["--parent", str(parent), *(["--full"] if full else [])]
-    return [sys.executable, "-m", __name__, *options]
+class _Requests:
+    """What the voice assistant sends: clicks on the character, and its microphone.
+
+    It has two claps turn the camera on, and one clap change the size of the window.
+    """
+
+    def __init__(
+        self,
+        pipe: IO[bytes],
+        classify: Optional[Callable[[Any], Mapping[str, float]]],
+    ) -> None:
+        self._pipe, self._classify = pipe, classify
+        self._camera_on = threading.Event()
+        self._clapped, self._toggled = threading.Event(), threading.Event()
+        self._wanted: queue.Queue[Optional[bool]] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def wait(self) -> Optional[bool]:
+        """Wait until the camera is wanted; return whether in full, None at the end."""
+        self._camera_on.clear()
+        full = self._wanted.get()
+        while full is not None and not self._wanted.empty():  # impatient clicks
+            full = self._wanted.get()
+        self._clapped.clear()
+        self._toggled.clear()
+        self._camera_on.set()
+        return full
+
+    def clapped(self) -> bool:
+        return self._clapped.is_set() and not self._clapped.clear()
+
+    def ended(self) -> bool:
+        return self._toggled.is_set()
+
+    def _read(self) -> None:
+        try:
+            self._handle_messages()
+        except Exception:
+            logger.exception("Lost the voice assistant")
+        self._toggled.set()
+        self._wanted.put(None)
+
+    def _handle_messages(self) -> None:
+        from openjarvis.speech import clap
+
+        detector, for_camera_on = None, None
+        while len(header := self._pipe.read(_MESSAGE.size)) == _MESSAGE.size:
+            kind, length = _MESSAGE.unpack(header)
+            content = self._pipe.read(length)
+            camera_on = self._camera_on.is_set()
+            if kind == TOGGLE:
+                if camera_on:
+                    self._toggled.set()
+                else:
+                    self._wanted.put(False)
+            elif kind == SOUND and self._classify is not None:
+                if detector is None or for_camera_on != camera_on:
+                    detector = clap.ClapDetector(self._classify, twice=not camera_on)
+                    for_camera_on = camera_on
+                if not detector.feed_pcm(content):
+                    continue
+                if camera_on:
+                    self._clapped.set()
+                elif not clap.hands_are_busy():
+                    print("Two claps: opening the camera.", flush=True)  # for the log
+                    self._wanted.put(True)
+
+
+def message(kind: bytes, content: bytes = b"") -> bytes:
+    """Return what to send to the process that :func:`command` starts."""
+    return _MESSAGE.pack(kind, len(content)) + content
+
+
+def _explain(exc: Exception) -> None:
+    """Show why there is no camera; started from the desktop, there is no terminal."""
+    reason = str(exc)
+    if isinstance(exc, ImportError):
+        reason = f"손 인식 프로그램이 설치되지 않았어요. ({exc})"
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            None, reason, "computer", _MB_ICONWARNING_TOPMOST
+        )
+
+
+def serve(pipe: IO[bytes]) -> None:
+    """Get ready, then turn the camera on whenever it is asked for in *pipe*."""
+    from openjarvis.speech import clap
+
+    hand_camera: Optional[HandCamera] = None
+    classify = None
+    try:
+        hand_camera = HandCamera()
+        classify = clap.classifier(sound_model)
+    except Exception:
+        # Nobody asked for the camera yet, so do not disturb.
+        logger.warning("Not everything is ready", exc_info=True)
+    print("Ready.", flush=True)
+    requests = _Requests(pipe, classify)
+    while (full := requests.wait()) is not None:
+        try:
+            hand_camera = hand_camera or HandCamera()
+            hand_camera.follow(
+                full=full, clapped=requests.clapped, ended=requests.ended
+            )
+        except Exception as exc:
+            logger.exception("Hand tracking ended")
+            _explain(exc)
+
+
+def command() -> list[str]:
+    """Return the command that runs :func:`serve` in a process of its own."""
+    return [sys.executable, "-m", __name__]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--parent", type=int)
-    parser.add_argument("--full", action="store_true")
-    arguments = parser.parse_args()
-    try:
-        run(arguments.parent, full=arguments.full)
-    except Exception as exc:
-        logger.exception("Hand tracking ended")
-        reason = str(exc)
-        if isinstance(exc, ImportError):
-            reason = f"손 인식 프로그램이 설치되지 않았어요. ({exc})"
-        if sys.platform == "win32":
-            import ctypes
-
-            # Started from the desktop, there is no terminal to print to.
-            ctypes.windll.user32.MessageBoxW(
-                None, reason, "computer", _MB_ICONWARNING_TOPMOST
-            )
-        sys.exit(1)
+    serve(sys.stdin.buffer)
+    # MediaPipe prints errors when it is taken down with the interpreter.
+    sys.stdout.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
@@ -663,13 +844,16 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "DESKTOP_CLASSES",
+    "SOUND",
+    "TOGGLE",
+    "HandCamera",
     "HandMouse",
     "Pointer",
     "command",
     "draw_hand",
     "leading_hand",
-    "root_class_at",
+    "message",
     "run",
+    "serve",
     "sound_model",
 ]

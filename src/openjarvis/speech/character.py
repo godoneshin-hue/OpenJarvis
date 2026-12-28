@@ -1,19 +1,17 @@
-"""Desktop wallpaper that shows what the hands-free assistant is doing (Windows).
+"""A character that shows what the hands-free assistant is doing (Windows).
 
-The user picks a picture for each state. One with a transparent background is
-drawn on the user's own wallpaper, as large as a desktop icon. The change is not
+The user picks a picture for each state. One with a transparent background is shown in
+a small window that can be dragged. Any other becomes the wallpaper. That change is not
 saved in the user's profile, and the wallpaper they had before comes back when
 listening stops.
 
-A click on such a character turns the camera on or off, to use a hand as the mouse.
-Two claps turn it on, too.
+A click on the character turns the camera on or off, to use a hand as the mouse. Two
+claps turn it on, too.
 """
 
 from __future__ import annotations
 
 import atexit
-import hashlib
-import io
 import json
 import logging
 import os
@@ -23,12 +21,12 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.speech import hand_mouse
 
 logger = logging.getLogger(__name__)
 
@@ -44,29 +42,17 @@ STATES = {
 
 _DIRECTORY = DEFAULT_CONFIG_DIR / "character"
 _ORIGINAL_FILE = _DIRECTORY / "original.json"
+_PLACE_FILE = _DIRECTORY / "place.json"
 _SPI_SETDESKWALLPAPER = 0x0014
 _SPI_GETDESKWALLPAPER = 0x0073
 _SPIF_SENDCHANGE = 0x0002  # without SPIF_UPDATEINIFILE, so it is not saved
 _MAX_PATH = 260
-_COLOR_DESKTOP = 1
-_CURRENT_SETTINGS = -1
 _MAX_PICTURE_BYTES = 50_000_000
-_LOGPIXELSY = 90
-_MONITOR_DEFAULTTOPRIMARY = 1
-# At 100 % scaling. A desktop icon with its name is about this tall.
-_CHARACTER_HEIGHT = 100
-_CHARACTER_MARGIN = 24
 _SAME_PICTURE = 2  # mean difference of gray levels
-
-_CLICK_POLL_SECONDS = 0.02
-# Starting the camera takes a moment, in which people tend to click again.
-_CLICK_PAUSE_SECONDS = 3.0
-_VK_LBUTTON = 0x01
+_MAX_WAITING_SOUNDS = 100  # ~6 s
 
 _wanted: Optional[queue.SimpleQueue[str]] = None
-# Where the character stands, in the units of the mouse position.
-_spot: Optional[tuple[float, float, float, float]] = None
-_camera: Optional[subprocess.Popen] = None
+_camera: Optional[_CameraProcess] = None
 
 
 def _get_wallpaper() -> str:
@@ -87,37 +73,6 @@ def _set_wallpaper(path: str) -> None:
         _SPI_SETDESKWALLPAPER, 0, ctypes.c_wchar_p(path), _SPIF_SENDCHANGE
     ):
         raise ctypes.WinError(ctypes.get_last_error())
-
-
-def _screen() -> tuple[tuple[int, int], tuple[int, int], float, float]:
-    """Return the size, the corner above the taskbar, and the scaling, in pixels.
-
-    The last number is how many pixels one unit of the mouse position is.
-    """
-    import win32api
-    import win32gui
-    import win32print
-
-    mode = win32api.EnumDisplaySettings(None, _CURRENT_SETTINGS)
-    size = mode.PelsWidth, mode.PelsHeight
-    monitor = win32api.MonitorFromPoint((0, 0), _MONITOR_DEFAULTTOPRIMARY)
-    info = win32api.GetMonitorInfo(monitor)
-    # Windows gives these in smaller units if Python does not handle scaling.
-    ratio = size[1] / info["Monitor"][3]
-    corner = round(info["Work"][2] * ratio), round(info["Work"][3] * ratio)
-    context = win32gui.GetDC(0)
-    try:
-        scaling = win32print.GetDeviceCaps(context, _LOGPIXELSY) / 96
-    finally:
-        win32gui.ReleaseDC(0, context)
-    return size, corner, scaling * ratio, ratio
-
-
-def _desktop_color() -> tuple[int, int, int]:
-    import ctypes
-
-    color = ctypes.WinDLL("user32").GetSysColor(_COLOR_DESKTOP)
-    return color & 0xFF, color >> 8 & 0xFF, color >> 16 & 0xFF
 
 
 def _chosen(name: str) -> Optional[Path]:
@@ -183,43 +138,18 @@ def _original() -> str:
     return path
 
 
-def _draw(picture: Path, original: str) -> Path:
-    """Return *picture*, drawn on the *original* wallpaper if it is a cutout."""
-    from PIL import Image, ImageOps
+def _is_cutout(picture: Path) -> bool:
+    from PIL import Image
 
     with Image.open(picture) as image:
-        if not image.has_transparency_data:
-            return picture
-        cutout = image.convert("RGBA")
-    global _spot
-    size, corner, scaling, ratio = _screen()
-    if original and Path(original).is_file():
-        with Image.open(original) as image:
-            desktop = ImageOps.fit(image.convert("RGB"), size)
-    else:
-        desktop = Image.new("RGB", size, _desktop_color())
-    cutout = ImageOps.contain(cutout, (size[0], round(_CHARACTER_HEIGHT * scaling)))
-    margin = round(_CHARACTER_MARGIN * scaling)
-    place = corner[0] - cutout.width - margin, corner[1] - cutout.height
-    desktop.paste(cutout, place, cutout)
-    right, bottom = place[0] + cutout.width, place[1] + cutout.height
-    _spot = place[0] / ratio, place[1] / ratio, right / ratio, bottom / ratio
-    content = io.BytesIO()
-    desktop.save(content, "JPEG", quality=95, subsampling=0)
-    # A new name each time, since Windows may keep showing an old file's content.
-    digest = hashlib.sha256(content.getbuffer()).hexdigest()[:12]
-    for old in _DIRECTORY.glob(f"{picture.stem}-drawn*.jpg"):
-        old.unlink()
-    drawn = _DIRECTORY / f"{picture.stem}-drawn-{digest}.jpg"
-    drawn.write_bytes(content.getbuffer())
-    return drawn
+        return image.has_transparency_data
 
 
 def _is_ours(path: str) -> bool:
-    """Whether the wallpaper at *path* is one that :func:`_draw` made.
+    """Whether the wallpaper at *path* is one that an earlier version made.
 
-    After a reboot Windows can show its own working copy of it, which must not
-    be taken for the user's wallpaper.
+    It drew cutouts on the user's wallpaper. After a reboot Windows can show its own
+    working copy of that, which must not be taken for the user's wallpaper.
     """
     from PIL import Image, ImageChops, ImageStat
 
@@ -243,12 +173,17 @@ def _is_ours(path: str) -> bool:
 
 
 def _work(wanted: queue.SimpleQueue[str]) -> None:
+    from openjarvis.speech.character_window import CharacterWindow
+
     shown = None
-    drawn: dict[tuple, Path] = {}
+    window = None
     try:
-        if not _is_ours(_get_wallpaper()):
-            # Left over from a listener that could not clean up, before a reboot.
-            _ORIGINAL_FILE.unlink(missing_ok=True)
+        # Left over from a listener that could not clean up.
+        if _is_ours(_get_wallpaper()):
+            restore()
+        for drawn in _DIRECTORY.glob("*-drawn*.jpg"):
+            drawn.unlink()
+        _ORIGINAL_FILE.unlink(missing_ok=True)
     except Exception:
         logger.warning("Could not read the wallpaper", exc_info=True)
     while True:
@@ -256,121 +191,93 @@ def _work(wanted: queue.SimpleQueue[str]) -> None:
         while not wanted.empty():  # only the latest state matters
             state = wanted.get()
         try:
-            if not any(_chosen(name) for name in STATES):
-                shown = None
-                continue
-            original = _original()
-            # All of them the first time, so that later changes are instant.
-            for picture in filter(None, map(_chosen, STATES)):
-                key = picture, picture.stat().st_mtime_ns
-                if key not in drawn:
-                    drawn[key] = _draw(picture, original)
             picture = next(filter(None, map(_chosen, STATES[state])), None)
-            key = (picture, picture.stat().st_mtime_ns) if picture else (original,)
+            cutout = picture is not None and _is_cutout(picture)
+            if cutout and window is None:
+                window = CharacterWindow(_PLACE_FILE, toggle_camera)
+            if window is not None:
+                window.show(picture if cutout else None)
+            if picture is not None and not cutout:
+                _original()  # remembers it
+                wallpaper = str(picture)
+            elif _ORIGINAL_FILE.exists():
+                wallpaper = _original()
+            else:
+                continue
+            key = wallpaper, picture and picture.stat().st_mtime_ns
             if key != shown:
-                _set_wallpaper(str(drawn[key]) if picture else original)
+                _set_wallpaper(wallpaper)
                 shown = key
         except Exception:
-            logger.warning("Could not change the wallpaper", exc_info=True)
+            logger.warning("Could not show the character", exc_info=True)
 
 
-def _clicked_at() -> Optional[tuple[int, int]]:
-    """Return where the mouse is, if its left button was pressed just now."""
-    import ctypes
+class _CameraProcess:
+    """The process that has the camera ready; see :mod:`hand_mouse`."""
 
-    import win32api
+    def __init__(self) -> None:
+        self._messages: queue.Queue[bytes] = queue.Queue()
+        self._process: Optional[subprocess.Popen] = None
+        threading.Thread(target=self._send, name="camera", daemon=True).start()
 
-    # Any bit: down now, or a tap that is already over since the last call.
-    if not ctypes.WinDLL("user32").GetAsyncKeyState(_VK_LBUTTON):
-        return None
-    return win32api.GetCursorPos()
+    def toggle(self) -> None:
+        self._messages.put(hand_mouse.message(hand_mouse.TOGGLE))
 
+    def hear(self, sound: bytes) -> None:
+        """Pass on what the assistant's microphone records, to hear claps."""
+        if self._messages.qsize() < _MAX_WAITING_SOUNDS:  # it may still be loading
+            self._messages.put(hand_mouse.message(hand_mouse.SOUND, sound))
 
-def _is_on_character(x: int, y: int) -> bool:
-    from openjarvis.speech.hand_mouse import DESKTOP_CLASSES, root_class_at
+    def _send(self) -> None:
+        toggle = hand_mouse.message(hand_mouse.TOGGLE)
+        self._start()
+        while True:
+            message = self._messages.get()
+            try:
+                if self._process is None or self._process.poll() is not None:
+                    if message != toggle:
+                        continue  # it crashed; only a click starts it again
+                    self._start()
+                self._process.stdin.write(message)
+                self._process.stdin.flush()
+            except Exception:
+                logger.warning("The camera does not answer", exc_info=True)
 
-    if _spot is None:
-        return False
-    left, top, right, bottom = _spot
-    if not (left <= x < right and top <= y < bottom):
-        return False
-    return root_class_at(x, y)[1] in DESKTOP_CLASSES  # not covered by a window
-
-
-def _open_camera_large() -> None:
-    """React to two claps. While the camera is on, it listens for them itself."""
-    if _camera is None or _camera.poll() is not None:
-        print("Two claps: opening the camera.", flush=True)  # for the log
-        toggle_camera(full=True)
-
-
-def toggle_camera(*, full: bool = False) -> None:
-    """Turn the hand pointer on, or off if it is on.
-
-    With *full* its window fills the screen.
-    """
-    global _camera
-    import psutil
-
-    from openjarvis.speech import hand_mouse
-
-    if _camera is not None and _camera.poll() is None:
-        # On Windows the interpreter of a virtual environment is a child of this.
+    def _start(self) -> None:
         try:
-            for child in psutil.Process(_camera.pid).children(recursive=True):
-                child.kill()
-        except psutil.Error:
-            pass
-        _camera.kill()
-        _camera = None
-        return
-    with open(DEFAULT_CONFIG_DIR / "camera.log", "w", encoding="utf-8") as log:
-        _camera = subprocess.Popen(
-            hand_mouse.command(os.getpid(), full=full),
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+            with open(DEFAULT_CONFIG_DIR / "camera.log", "w", encoding="utf-8") as log:
+                # It ends when its input does, so also if this process is stopped.
+                self._process = subprocess.Popen(
+                    hand_mouse.command(),
+                    stdin=subprocess.PIPE,
+                    stdout=log,
+                    stderr=log,
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+        except OSError:
+            logger.warning("Could not start the camera", exc_info=True)
 
 
-def _watch_clicks() -> None:
-    ignore_until = 0.0
-    while True:
-        time.sleep(_CLICK_POLL_SECONDS)
-        try:
-            place = _clicked_at()
-            if (
-                place is not None
-                and time.monotonic() >= ignore_until
-                and _is_on_character(*place)
-            ):
-                ignore_until = time.monotonic() + _CLICK_PAUSE_SECONDS
-                toggle_camera()
-        except Exception:
-            logger.warning("Could not react to a click", exc_info=True)
-            time.sleep(1)
+def toggle_camera() -> None:
+    """Turn the hand pointer on, or off if it is on."""
+    if _camera is not None:
+        _camera.toggle()
 
 
 def start() -> None:
-    """Let :func:`show` change the wallpaper from now on."""
-    from openjarvis.speech import clap, hand_mouse
+    """Let :func:`show` change the character from now on."""
+    from openjarvis.speech import voice_io
 
-    global _wanted
+    global _wanted, _camera
     if sys.platform != "win32" or _wanted is not None:
         return
     _wanted = queue.SimpleQueue()
+    _camera = _CameraProcess()
+    voice_io.Microphone.on_audio = staticmethod(_camera.hear)
     # Windows can take a moment, which must not hold up the conversation.
     threading.Thread(
         target=_work, args=(_wanted,), name="character", daemon=True
-    ).start()
-    threading.Thread(target=_watch_clicks, name="character-click", daemon=True).start()
-    threading.Thread(
-        target=clap.watch,
-        args=(hand_mouse.sound_model, _open_camera_large),
-        name="clap",
-        daemon=True,
     ).start()
     atexit.register(restore)
 

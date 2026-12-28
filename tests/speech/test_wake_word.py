@@ -42,7 +42,10 @@ def test_match_wake_word(text, expected):
     assert match_wake_word(text, "hey") == expected
 
 
-@pytest.mark.parametrize("text", ["Computer.", "컴퓨터!", "コンピューター"])
+@pytest.mark.parametrize(
+    "text",
+    ["Computer.", "컴퓨터!", "コンピューター", "컴퓨터야!", "컴퓨터 씨", "컴 퓨더"],
+)
 def test_computer_is_matched_in_every_language(text):
     assert match_wake_word(text, "computer") == ""
 
@@ -536,6 +539,31 @@ def test_breathing_after_a_normal_voice_does_not_delay_the_end():
 )
 def test_wake_word_between_the_words_of_others(text, found):
     assert match_wake_word(text, "computer", anywhere=True) == found
+
+
+def test_a_sound_before_the_lone_wake_word():
+    assert match_wake_word("Um, computer!", "computer", lone=True) == ""
+    assert match_wake_word("Um, computer!", "computer") is None
+    assert match_wake_word("my computer is broken", "computer", lone=True) is None
+    assert match_wake_word("I will buy a computer", "computer", lone=True) is None
+    assert match_wake_word("컴퓨터야 노래 틀어줘", "computer") == "노래 틀어줘"
+
+
+def test_the_log_tells_why_it_did_not_react(monkeypatch, chime):
+    reports = []
+    mic = _Mic([None, None, "안녕", "hey 뭐해"])
+    assert _listen(monkeypatch, mic, report=reports.append) == "뭐해"
+    assert len(reports) == 2
+    assert "only silence" in reports[0] and "'안녕'" in reports[1]
+
+
+@pytest.mark.parametrize("noise", [20, 100])
+def test_a_quiet_room_does_not_depend_on_the_speech_detector(monkeypatch, noise):
+    monkeypatch.setattr(voice_io, "_MIC_DEAD_SECONDS", 0.01)
+    mic = voice_io.Microphone(detect_speech=lambda pcm: 0.0)
+    for chunk in _sound(noise, 3) + _voice(noise * 8, 1) + _sound(noise, 2):
+        mic._chunks.put(chunk)
+    assert 1.3 < len(mic.utterance(silence_seconds=0.6)) / 32000 < 2.7
 
 
 def test_talk_of_others_is_never_taken_as_the_request(monkeypatch, chime):

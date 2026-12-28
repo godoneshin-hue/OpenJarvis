@@ -526,7 +526,9 @@ def test(wake_word: str) -> None:
                 if heard is None:
                     click.echo(f"      nothing heard (loudest: {mic.loudest:.0f})")
                     continue
-                hinted = transcribe_wake_word(backend, heard, wake_word)
+                hinted = transcribe_wake_word(
+                    backend, heard, wake_word, session.get_stt_language()
+                )
                 plain = backend.transcribe(heard, format="wav", language="en").text
                 called = match_wake_word(hinted, wake_word, anywhere=mic.busy)
                 verdict = "NO" if called is None else "OK"

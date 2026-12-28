@@ -549,12 +549,52 @@ def test_a_sound_before_the_lone_wake_word():
     assert match_wake_word("컴퓨터야 노래 틀어줘", "computer") == "노래 틀어줘"
 
 
-def test_the_log_tells_why_it_did_not_react(monkeypatch, chime):
+def test_speech_without_the_wake_word_is_not_logged(monkeypatch, chime):
     reports = []
-    mic = _Mic([None, None, "안녕", "hey 뭐해"])
+    mic = _Mic([None, None, "안녕", "비밀 이야기", "hey 뭐해"])
     assert _listen(monkeypatch, mic, report=reports.append) == "뭐해"
-    assert len(reports) == 2
-    assert "only silence" in reports[0] and "'안녕'" in reports[1]
+    assert len(reports) == 1 and "only silence" in reports[0]
+
+
+@pytest.mark.parametrize(
+    ("hinted", "plain", "language", "expected"),
+    [
+        ("COMPUTER", "Computery", "en", "COMPUTER"),
+        ("COMPUTER", "Come, butter.", "en", "Come, butter."),
+        ("Computer, play", "컴퓨터야 틀어", "ko", "Computer, play"),
+        ("Come here", None, None, "Come here"),
+    ],
+)
+def test_computer_has_to_be_recognized_without_the_hint_too(
+    hinted, plain, language, expected
+):
+    asked = []
+
+    def transcribe(audio, **options):
+        asked.append(options)
+        return SimpleNamespace(text=hinted if "hotwords" in options else plain)
+
+    backend = SimpleNamespace(transcribe=transcribe)
+    text = _voice_chat.transcribe_wake_word(backend, b"", "computer", "ko,en,ja")
+    assert text == expected
+    if plain is None:
+        assert len(asked) == 1, "nothing to confirm"
+    else:
+        assert asked[1] == {"format": "wav", "language": language, "vad_filter": True}
+
+
+def test_a_lone_word_the_hint_does_not_find_does_not_wake(monkeypatch, chime):
+    """Korean transcription turns "compass" into "computer"."""
+    short, end = b"s" * 80000, b"e"
+    answers = {(short, True): "Composal", (short, False): "컴퓨터"}
+    answers |= {(end, True): "Computer, hi", (end, False): "컴퓨터 안녕"}
+    monkeypatch.setattr(wake_word, "Microphone", lambda **_: _Mic([short, end]))
+    on_wake = Mock()
+    request = wait_for_request(
+        lambda audio, expected: answers[audio, expected], "computer", on_wake=on_wake
+    )
+    assert request == "안녕"
+    on_wake.assert_not_called()
 
 
 @pytest.mark.parametrize("noise", [20, 100])

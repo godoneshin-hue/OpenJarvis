@@ -151,10 +151,12 @@ class FasterWhisperBackend(SpeechBackend):
         format: str = "wav",
         language: Optional[str] = None,
         hotwords: Optional[str] = None,
+        vad_filter: bool = False,
     ) -> TranscriptionResult:
         """Transcribe audio bytes using Faster-Whisper.
 
         *language* may list several codes, most used first: ``"ko,en,ja"``.
+        *vad_filter* removes what is not speech; *hotwords* imply it.
         """
         languages = [code.strip() for code in (language or "").split(",")]
         languages = [code for code in languages if code]
@@ -175,6 +177,8 @@ class FasterWhisperBackend(SpeechBackend):
                     kwargs: dict = {}
                     if languages:
                         kwargs["language"] = _pick_language(model, tmp.name, languages)
+                    if vad_filter:
+                        kwargs["vad_filter"] = True
                     # Older Faster-Whisper releases lack this keyword.
                     if (
                         hotwords

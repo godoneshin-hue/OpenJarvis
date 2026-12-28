@@ -420,17 +420,40 @@ def record_voice(
         return None
 
 
-def transcribe_wake_word(backend: Any, audio: bytes, wake_word: str) -> str:
+# Shorter wake words are often not recognized without a hint.
+_CONFIRMED_LETTERS = 6
+
+
+def transcribe_wake_word(
+    backend: Any, audio: bytes, wake_word: str, spoken: str | None = None
+) -> str:
     """Transcribe a short clip that may be just *wake_word*.
 
     The hint finds a lone "hey" that plain transcription hears as "Okay" or
-    "Pay". The price is waking up for some words that sound alike.
+    "Pay". The price is finding it in words that sound alike. So a longer word has
+    to be recognized without the hint, too. A request after it is in the first of
+    the *spoken* languages, but in Korean, "compass" alone would become "computer".
     """
+    from openjarvis.speech.wake_word import match_wake_word
+
     language = "en" if wake_word.isascii() else None
     result = backend.transcribe(
         audio, format="wav", language=language, hotwords=wake_word
     )
-    return result.text.strip()
+    text = result.text.strip()
+    request = match_wake_word(text, wake_word, anywhere=True)
+    if request is None or len(wake_word.strip()) < _CONFIRMED_LETTERS:
+        return text
+    main = (spoken or "en").split(",")[0].strip()
+    # The same sound as before: this reuses most of the work.
+    plain = backend.transcribe(
+        audio,
+        format="wav",
+        language=main if request else language or main,
+        vad_filter=True,
+    ).text.strip()
+    confirmed = match_wake_word(plain, wake_word, anywhere=True) is not None
+    return text if confirmed else plain
 
 
 def read_wake_input(
@@ -453,7 +476,9 @@ def read_wake_input(
 
     def transcribe(audio: bytes, expect_wake_word: bool) -> str:
         if expect_wake_word:
-            return transcribe_wake_word(backend, audio, wake_word)
+            return transcribe_wake_word(
+                backend, audio, wake_word, session.get_stt_language()
+            )
         result = backend.transcribe(
             audio, format="wav", language=session.get_stt_language()
         )

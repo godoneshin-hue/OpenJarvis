@@ -17,7 +17,7 @@ from openjarvis.speech.voice_io import Microphone, play_chime
 _SPELLINGS = {
     "hey": ("hey", "hei", "헤이", "해이", "ヘイ", "へい", "嘿"),
     "computer": (
-        *("computer", r"[컴캄콤껌]\s?[퓨푸피]\s?[터타더러]"),
+        *(r"computer(?:y|ya)?", r"[컴캄콤껌]\s?[퓨푸피]\s?[터타더러]"),
         *("コンピューター?", "电脑", "電腦"),
     ),
 }
@@ -90,7 +90,7 @@ def wait_for_request(
     *detect_speech* tells voices from other sound; see :class:`Microphone`.
 
     With *awake* the first request needs no wake word. Speech without the wake
-    word is discarded.
+    word is discarded, and never reported.
     """
     missed = silent = False
     with Microphone(detect_speech=detect_speech) as mic:
@@ -127,15 +127,10 @@ def wait_for_request(
                     plain = match_wake_word(
                         text, wake_word, anywhere=mic.busy, lone=True
                     )
-                    request = plain or ("" if request else plain)
+                    # Without a request, the word is one that only sounds like it.
+                    request = plain or ("" if request else None)
                 if request is None:
-                    # Longer talk is not for the log.
-                    what = f": {text!r}" if maybe_lone else ""
-                    report(
-                        f"Heard {len(heard) / 32000:.0f} s without {wake_word!r}{what} "
-                        f"(loudest: {mic.loudest:.0f})."
-                    )
-                    continue
+                    continue  # not even for the log: it was not for us
                 if request:
                     on_request()
                     return request

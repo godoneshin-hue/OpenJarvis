@@ -1216,6 +1216,8 @@ On Windows, `jarvis listen autostart` starts it whenever you sign in, with the o
 of the last `jarvis listen start`, and puts an icon that does the same on the desktop.
 It needs no administrator rights. Name the icon with `--name`, and remove both with
 `jarvis listen autostart --off`. If it cannot start, a window shows why.
+When the icon is double-clicked, the character hops and says whether it is starting or
+already on.
 
 Replies come from the local Ollama model. For faster ones from a cloud model, set
 its API key and pass both options, for example `--engine cloud --model

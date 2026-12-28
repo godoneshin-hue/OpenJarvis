@@ -118,13 +118,20 @@ def test_the_icon_starts_it_with_the_last_options(state, monkeypatch, tmp_path):
         "Popen",
         lambda cmd, **kw: setattr(sys, "executable", real) or popen(cmd, **kw),
     )
+    from openjarvis.speech import character_window
+
+    greeted = []
+    monkeypatch.setattr(
+        character_window, "greet", lambda: greeted.append(len(commands)) or True
+    )
     _autostart.main()
     try:
+        assert greeted == [1]  # shows that it is on
         assert commands[0][0] == str(tmp_path / "python.exe")
         assert commands[0][commands[0].index("--engine") + 1] == "cloud"
         assert commands[0][commands[0].index("--model") + 1] == "m"
         _autostart.main()  # clicked again
-        assert len(commands) == 1
+        assert len(commands) == 1 and greeted == [1, 1]
     finally:
         listen_cmd._running().kill()
 

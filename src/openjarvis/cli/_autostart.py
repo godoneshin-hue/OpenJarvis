@@ -6,6 +6,7 @@ Windows runs this through ``pythonw.exe``, which has no window and no output.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
@@ -13,6 +14,7 @@ from openjarvis.core.config import DEFAULT_CONFIG_DIR
 _LOG_FILE = DEFAULT_CONFIG_DIR / "autostart.log"
 _ICON_FILE = DEFAULT_CONFIG_DIR / "character" / "icon.ico"
 _ICON_SIZES = [(size, size) for size in (16, 32, 48, 256)]
+_CHARACTER_SECONDS = 10
 _ARGUMENTS = "-m openjarvis.cli._autostart"
 
 
@@ -115,6 +117,26 @@ def install(name: str) -> list[Path]:
     return files
 
 
+def _start() -> None:
+    from openjarvis.cli import listen_cmd
+    from openjarvis.speech import character, character_window
+
+    # A click on the icon must always do something that can be seen.
+    if listen_cmd._running() is None and not listen_cmd._getting_ready():
+        with character.starting():
+            listen_cmd.start.main(listen_cmd.last_options(), standalone_mode=False)
+        for _ in range(_CHARACTER_SECONDS * 5):  # until the listener shows its own
+            if character_window.greet():
+                return
+            time.sleep(0.2)
+        return
+    if not character_window.greet() and sys.platform == "win32":
+        import win32api
+
+        kind = "ready" if listen_cmd._running() else "starting"
+        win32api.MessageBox(0, character.greeting(kind), "OpenJarvis", 0x50040)
+
+
 def main() -> None:
     """Start listening with the options of the last ``jarvis listen start``."""
     DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -122,13 +144,7 @@ def main() -> None:
         sys.stdout = sys.stderr = log
         failed = True
         try:
-            from openjarvis.cli import listen_cmd
-            from openjarvis.speech.character_window import bring_to_front
-
-            if listen_cmd._running() is not None:
-                bring_to_front()  # the icon was clicked to find the character
-            else:
-                listen_cmd.start.main(listen_cmd.last_options(), standalone_mode=False)
+            _start()
             failed = False
         except SystemExit as exc:
             failed = bool(exc.code)
@@ -141,7 +157,7 @@ def main() -> None:
             import win32api
 
             reason = _LOG_FILE.read_text(encoding="utf-8", errors="replace")[-700:]
-            win32api.MessageBox(0, reason, "OpenJarvis", 0x30)
+            win32api.MessageBox(0, reason, "OpenJarvis", 0x50030)
 
 
 if __name__ == "__main__":

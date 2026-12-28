@@ -64,6 +64,10 @@ def _running() -> psutil.Process | None:
     return _registered(_STATE_FILE)
 
 
+def _getting_ready() -> bool:
+    return _registered(_STARTING_FILE) is not None
+
+
 def _registered(file: Path) -> psutil.Process | None:
     """Return the process registered in *file* if exactly that one is alive."""
     try:
@@ -165,7 +169,7 @@ def start(
         _follow(from_start=True)
         return
     # Loading takes a while, in which its icon may be clicked again.
-    if _registered(_STARTING_FILE) is not None:
+    if _getting_ready():
         console.print("[yellow]It is already getting ready.[/yellow]")
         return
 
@@ -350,7 +354,7 @@ def stop() -> None:
     console = Console(stderr=True)
     process = _running()
     if process is None:
-        if _registered(_STARTING_FILE) is not None:
+        if _getting_ready():
             console.print("It is still getting ready. Try again in a minute.")
         else:
             console.print("Not listening.")

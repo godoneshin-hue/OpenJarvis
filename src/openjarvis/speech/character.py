@@ -22,6 +22,8 @@ import sys
 import tempfile
 import threading
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -50,6 +52,20 @@ _MAX_PATH = 260
 _MAX_PICTURE_BYTES = 50_000_000
 _SAME_PICTURE = 2  # mean difference of gray levels
 _MAX_WAITING_SOUNDS = 100  # ~6 s
+_GREETINGS = {
+    "ko": {
+        "ready": "나 켜져 있어! '컴퓨터'라고 불러 줘",
+        "starting": "켜지는 중이야… 잠깐만!",
+    },
+    "ja": {
+        "ready": "起きてるよ!「コンピューター」と呼んでね",
+        "starting": "起動中… ちょっと待ってね",
+    },
+    "en": {
+        "ready": "I'm on! Just say 'computer'",
+        "starting": "Starting… one moment!",
+    },
+}
 
 _wanted: Optional[queue.SimpleQueue[str]] = None
 _camera: Optional[_CameraProcess] = None
@@ -172,6 +188,40 @@ def _is_ours(path: str) -> bool:
     )
 
 
+def greeting(kind: str) -> str:
+    """Return what the character says when it is "ready", or "starting"."""
+    from openjarvis.core.config import load_config
+
+    try:
+        language = (load_config().speech.language or "en").split(",")[0].strip()
+    except Exception:  # a broken config is reported elsewhere
+        language = "en"
+    return _GREETINGS.get(language, _GREETINGS["en"])[kind]
+
+
+@contextmanager
+def starting() -> Iterator[None]:
+    """Show the character, thinking, until the listener shows its own."""
+    from openjarvis.speech import character_window
+
+    window = None
+    try:
+        picture = next(filter(None, map(_chosen, STATES["thinking"])), None)
+        if sys.platform == "win32" and picture is not None and _is_cutout(picture):
+            window = character_window.CharacterWindow(
+                _PLACE_FILE, character_window.greet, greeting("starting")
+            )
+            window.show(picture)
+            window.greet(for_good=True)
+    except Exception:
+        logger.warning("Could not show the character", exc_info=True)
+    try:
+        yield
+    finally:
+        if window is not None:
+            window.close()
+
+
 def _work(wanted: queue.SimpleQueue[str]) -> None:
     from openjarvis.speech.character_window import CharacterWindow
 
@@ -194,7 +244,7 @@ def _work(wanted: queue.SimpleQueue[str]) -> None:
             picture = next(filter(None, map(_chosen, STATES[state])), None)
             cutout = picture is not None and _is_cutout(picture)
             if cutout and window is None:
-                window = CharacterWindow(_PLACE_FILE, toggle_camera)
+                window = CharacterWindow(_PLACE_FILE, toggle_camera, greeting("ready"))
             if window is not None:
                 window.show(picture if cutout else None)
             if picture is not None and not cutout:
@@ -305,8 +355,10 @@ __all__ = [
     "choose",
     "choose_from_zip",
     "forget",
+    "greeting",
     "restore",
     "show",
     "start",
+    "starting",
     "toggle_camera",
 ]

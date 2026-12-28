@@ -140,8 +140,8 @@ def test_a_cutout_is_shown_in_a_window_and_the_wallpaper_stays(
     pictures = []
 
     class Window:
-        def __init__(self, place_file, on_click):
-            assert on_click is character.toggle_camera
+        def __init__(self, place_file, on_click, greeting):
+            assert on_click is character.toggle_camera and greeting
 
         def show(self, picture):
             pictures.append(picture and picture.name)
@@ -161,10 +161,52 @@ def test_a_cutout_is_shown_in_a_window_and_the_wallpaper_stays(
     assert pictures[3:] == [None, "idle.png"]
 
 
+def test_the_character_is_there_while_the_listener_starts(
+    desktop, tmp_path, monkeypatch
+):
+    did = []
+
+    class Window:
+        def __init__(self, place_file, on_click, greeting):
+            did.append(greeting)
+
+        def show(self, picture):
+            did.append(picture.name)
+
+        def greet(self, *, for_good=False):
+            did.append(for_good)
+
+        def close(self):
+            did.append("closed")
+
+    monkeypatch.setattr(character_window, "CharacterWindow", Window)
+    with character.starting():
+        assert not did  # no picture chosen
+    cutout = tmp_path / "cutout.png"
+    Image.new("RGBA", (10, 10), (255, 0, 0, 128)).save(cutout)
+    character.choose("idle", cutout)
+    with pytest.raises(ValueError), character.starting():
+        assert did == [character.greeting("starting"), "idle.png", True]
+        raise ValueError
+    assert did[-1] == "closed"
+
+
+@pytest.mark.parametrize("left, right", [(20, 900), (500, 500), (900, 20)])
+def test_the_speech_bubble_stays_on_the_screen(left, right):
+    cutout = Image.new("RGBA", (40, 100), "red")
+    image, middle, bubble = character_window._speaking(
+        cutout, "I'm on! Just say 'computer'", 1.0, (left, right)
+    )
+    assert image.width > 100 and image.height > 100 + bubble
+    assert middle <= left and image.width - middle <= right
+    assert image.getpixel((middle, image.height - 1)) == (255, 0, 0, 255)
+
+
 def test_pixels_for_windows(tmp_path):
     image = Image.new("RGBA", (40, 20), (255, 100, 0, 128))
     image.save(tmp_path / "a.png")
-    pixels, size = character_window._pixels(tmp_path / "a.png", 10)
+    image = character_window._scaled(tmp_path / "a.png", 10)
+    pixels, size = character_window._pixels(image), image.size
     assert size == (20, 10) and len(pixels) == 20 * 10 * 4
     # Blue, green, and red, each already multiplied by the transparency.
     assert list(pixels[:4]) == pytest.approx([0, 50, 128, 128], abs=1)

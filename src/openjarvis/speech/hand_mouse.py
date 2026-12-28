@@ -14,6 +14,7 @@ import math
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
@@ -29,10 +30,14 @@ _MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde
 
 # Points of a hand: https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker
 _WRIST, _THUMB_TIP, _INDEX_KNUCKLE, _INDEX_TIP = 0, 4, 5, 8
-_BONES = (
-    *((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8)),
-    *((5, 9), (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16)),
-    *((13, 17), (0, 17), (17, 18), (18, 19), (19, 20)),
+_PALM = (0, 1, 5, 9, 13, 17)
+_PALM_COLOR = (200, 200, 200)
+_FINGERS = (  # a color for each, as in OpenPose; blue, green, red
+    ((1, 2, 3, 4), (60, 60, 255)),
+    ((5, 6, 7, 8), (0, 200, 255)),
+    ((9, 10, 11, 12), (90, 220, 60)),
+    ((13, 14, 15, 16), (255, 160, 30)),
+    ((17, 18, 19, 20), (255, 70, 200)),
 )
 
 # The part of the picture that covers the whole screen, so that its edges can be
@@ -47,9 +52,14 @@ _PINCH_FRAMES = 2  # one alone may be a misreading
 # 0.25, and of pinches 0.62 to 0.78.
 _FOLDED = 0.4
 
-_CAMERA_SIZE = (640, 480)
+_CAMERA_SIZE = (1280, 720)
+_FAST_CAMERA_SIZE = (640, 480)  # for cameras that are slow at the size above
+_SPEED_PICTURES = 30
+_SLOW_SECONDS = 0.06  # for each picture
 _WINDOW = "Hand (Esc: camera off)"
-_WINDOW_SIZE = (320, 240)
+_WINDOW_SIZE = (400, 225)
+_GROW_STEPS = 8
+_GROW_STEP_MS = 15
 _WINDOW_MARGIN = 24
 _TASKBAR = 60
 _NO_HAND_SECONDS = 60.0
@@ -111,8 +121,13 @@ class HandMouse:
         # A hand that comes into view with closed fingers must not click.
         self._pinched = True
 
-    def update(self, points: Sequence[tuple[float, float]], now: float) -> Pointer:
-        """Take 21 *points* in pixels of a mirrored camera picture."""
+    def update(
+        self,
+        points: Sequence[tuple[float, float]],
+        now: float,
+        size: tuple[int, int],
+    ) -> Pointer:
+        """Take 21 *points* in pixels of a mirrored camera picture of *size*."""
 
         def distance(a: int, b: int) -> float:
             return math.dist(points[a], points[b])
@@ -124,8 +139,8 @@ class HandMouse:
         if self._place is None or (pinch > _PINCH_NEAR and not fist):
             left, top, right, bottom = _REACH
             x, y = points[_INDEX_TIP]
-            x = (x / _CAMERA_SIZE[0] - left) / (right - left)
-            y = (y / _CAMERA_SIZE[1] - top) / (bottom - top)
+            x = (x / size[0] - left) / (right - left)
+            y = (y / size[1] - top) / (bottom - top)
             seconds = max(now - self._time, 0.001)
             self._place = (
                 self._smooth[0](min(max(x, 0.0), 1.0), seconds),
@@ -143,23 +158,27 @@ class HandMouse:
         return Pointer(*self._place, pinched=closed, click=click)
 
 
-def _model() -> bytes:
-    """Return the hand model, downloading it the first time."""
+def _downloaded(file: Path, url: str, sha256: str) -> bytes:
+    """Return the content of a model file, downloading it the first time."""
     import httpx
 
-    if _MODEL_FILE.is_file():
-        content = _MODEL_FILE.read_bytes()
-        if hashlib.sha256(content).hexdigest() == _MODEL_SHA256:
+    if file.is_file():
+        content = file.read_bytes()
+        if hashlib.sha256(content).hexdigest() == sha256:
             return content
-    response = httpx.get(_MODEL_URL, timeout=60, follow_redirects=True)
+    response = httpx.get(url, timeout=60, follow_redirects=True)
     content = response.raise_for_status().content
-    if hashlib.sha256(content).hexdigest() != _MODEL_SHA256:
-        raise RuntimeError("The downloaded hand model is not the expected file")
-    _MODEL_FILE.parent.mkdir(parents=True, exist_ok=True)
-    partial = _MODEL_FILE.with_suffix(".new")
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise RuntimeError(f"The downloaded {file.name} is not the expected file")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    partial = file.with_suffix(".new")
     partial.write_bytes(content)
-    partial.replace(_MODEL_FILE)
+    partial.replace(file)
     return content
+
+
+def _model() -> bytes:
+    return _downloaded(_MODEL_FILE, _MODEL_URL, _MODEL_SHA256)
 
 
 def _screen_size() -> tuple[int, int]:
@@ -196,6 +215,13 @@ def _click(x: int, y: int) -> None:
         win32api.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0)
 
 
+def _set_size(camera: Any, size: tuple[int, int]) -> None:
+    import cv2
+
+    camera.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+
+
 def _open_camera() -> Any:
     import cv2
 
@@ -203,58 +229,170 @@ def _open_camera() -> Any:
     for backend in (cv2.CAP_DSHOW, cv2.CAP_ANY):
         camera = cv2.VideoCapture(0, backend)
         if camera.isOpened():
-            camera.set(cv2.CAP_PROP_FRAME_WIDTH, _CAMERA_SIZE[0])
-            camera.set(cv2.CAP_PROP_FRAME_HEIGHT, _CAMERA_SIZE[1])
+            # Most cameras send large pictures quickly only when compressed.
+            camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
+            _set_size(camera, _CAMERA_SIZE)
             return camera
         camera.release()
     raise RuntimeError("카메라를 열 수 없어요. 다른 앱이 쓰고 있거나 꺼져 있어요.")
 
 
 def draw_hand(
-    picture: Any, points: Sequence[tuple[float, float]], pinched: bool
+    picture: Any,
+    points: Sequence[tuple[float, float]],
+    pinched: bool,
+    depths: Optional[Sequence[float]] = None,
 ) -> None:
-    """Draw the points and bones of a hand onto *picture*."""
+    """Draw the surface, bones, and points of a hand onto *picture*.
+
+    With *depths* (smaller is nearer to the camera), near points are larger.
+    """
     import cv2
+    import numpy as np
 
     places = [(round(x), round(y)) for x, y in points]
-    for a, b in _BONES:
-        cv2.line(picture, places[a], places[b], (255, 255, 255), 2, cv2.LINE_AA)
+    palm = max(math.dist(points[_WRIST], points[_INDEX_KNUCKLE]), 1.0)
+    scale = max(palm / 100, 0.5)
+
+    surface = picture.copy()
+    cv2.fillPoly(surface, [np.array([places[n] for n in _PALM])], _PALM_COLOR)
+    for finger, color in _FINGERS:
+        for a, b in zip(finger, finger[1:]):
+            cv2.line(surface, places[a], places[b], color, max(round(22 * scale), 3))
+    cv2.addWeighted(surface, 0.35, picture, 0.65, 0, dst=picture)
+
+    line = max(round(3 * scale), 1)
+    for a, b in zip(_PALM, (*_PALM[1:], _PALM[0])):
+        cv2.line(picture, places[a], places[b], _PALM_COLOR, line, cv2.LINE_AA)
+    far, near = (max(depths), min(depths)) if depths else (0.0, 0.0)
+    for finger, color in _FINGERS:
+        for a, b in zip(finger, finger[1:]):
+            cv2.line(picture, places[a], places[b], color, line, cv2.LINE_AA)
+    colors = {n: color for finger, color in _FINGERS for n in finger}
     for number, place in enumerate(places):
-        tip = number in (_THUMB_TIP, _INDEX_TIP)
-        color = (0, 200, 0) if tip and pinched else (0, 200, 255)
-        cv2.circle(picture, place, 9 if tip else 5, color, -1, cv2.LINE_AA)
+        size = 5.0
+        if depths and far > near:
+            size = 3 + 5 * (far - depths[number]) / (far - near)
+        color = colors.get(number, _PALM_COLOR)
+        if number in (_THUMB_TIP, _INDEX_TIP):
+            size += 3
+            color = (0, 200, 0) if pinched else color
+        size = max(round(size * scale), 2)
+        cv2.circle(picture, place, size + 1, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(picture, place, size, color, -1, cv2.LINE_AA)
+
+
+def leading_hand(
+    wrists: Sequence[tuple[float, float]], last: Optional[tuple[float, float]]
+) -> int:
+    """Choose the hand that moves the pointer: the one that did it before."""
+    if last is None:
+        return 0
+    return min(range(len(wrists)), key=lambda n: math.dist(wrists[n], last))
+
+
+class _View:
+    """The camera window: small in a corner, or as large as the screen."""
+
+    def __init__(self, screen: tuple[int, int]) -> None:
+        import cv2
+
+        self._screen = screen
+        self.full = False
+        cv2.namedWindow(_WINDOW, cv2.WINDOW_NORMAL)
+        self._small()
+
+    def _small(self) -> None:
+        import cv2
+
+        self._size = _WINDOW_SIZE
+        cv2.resizeWindow(_WINDOW, *_WINDOW_SIZE)
+        # Bottom left: icons and the character are usually elsewhere.
+        cv2.moveWindow(_WINDOW, *self._corner())
+        cv2.setWindowProperty(_WINDOW, cv2.WND_PROP_TOPMOST, 1)
+
+    def _corner(self) -> tuple[int, int]:
+        top = self._screen[1] - _WINDOW_SIZE[1] - _TASKBAR - _WINDOW_MARGIN
+        return _WINDOW_MARGIN, max(top, 0)
+
+    def toggle(self, picture: Any) -> None:
+        """Grow to the whole screen, or shrink back into the corner."""
+        import cv2
+
+        self.full = not self.full
+        if not self.full:
+            cv2.setWindowProperty(_WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
+            self._small()
+            return
+        left, top = self._corner()
+        for step in range(1, _GROW_STEPS + 1):
+            share = 1 - (1 - step / _GROW_STEPS) ** 3  # fast first, then gentle
+            self._size = tuple(
+                round(small + (large - small) * share)
+                for small, large in zip(_WINDOW_SIZE, self._screen)
+            )
+            cv2.moveWindow(_WINDOW, round(left * (1 - share)), round(top * (1 - share)))
+            cv2.resizeWindow(_WINDOW, *self._size)
+            self.show(picture)
+            cv2.waitKey(_GROW_STEP_MS)
+        cv2.setWindowProperty(_WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        cv2.setWindowProperty(_WINDOW, cv2.WND_PROP_TOPMOST, 1)
+
+    def show(self, picture: Any) -> None:
+        """Show *picture* as large as fits, without distorting it."""
+        import cv2
+        import numpy as np
+
+        width, height = self._size
+        share = min(width / picture.shape[1], height / picture.shape[0])
+        size = (
+            max(round(picture.shape[1] * share), 1),
+            max(round(picture.shape[0] * share), 1),
+        )
+        method = cv2.INTER_AREA if share < 1 else cv2.INTER_LINEAR
+        fitted = cv2.resize(picture, size, interpolation=method)
+        if size != (width, height):
+            left, top = (width - size[0]) // 2, (height - size[1]) // 2
+            framed = np.zeros((height, width, 3), "uint8")
+            framed[top : top + size[1], left : left + size[0]] = fitted
+            fitted = framed
+        cv2.imshow(_WINDOW, fitted)
 
 
 def run(parent: Optional[int] = None) -> None:
     """Follow the hand until the window is closed or no hand is seen for a while.
 
-    It also ends with the process *parent*, so the camera is never left on.
+    A clap switches between a small window and the whole screen. It also ends with
+    the process *parent*, so the camera is never left on.
     """
     import cv2
     import mediapipe
     import psutil
     from mediapipe.tasks.python import BaseOptions, vision
 
+    from openjarvis.speech import clap
+
     options = vision.HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_buffer=_model()),
         running_mode=vision.RunningMode.VIDEO,
-        num_hands=1,
+        num_hands=2,
         min_hand_detection_confidence=0.6,
         min_tracking_confidence=0.6,
     )
     owner = psutil.Process(parent) if parent else None
     width, height = _screen_size()
     mouse = HandMouse()
+    claps = None
     camera = _open_camera()
     try:
+        claps = clap.listen(
+            lambda: _downloaded(clap.MODEL_FILE, clap.MODEL_URL, clap.MODEL_SHA256)
+        )
         with vision.HandLandmarker.create_from_options(options) as landmarker:
-            cv2.namedWindow(_WINDOW, cv2.WINDOW_AUTOSIZE)
-            cv2.setWindowProperty(_WINDOW, cv2.WND_PROP_TOPMOST, 1)
-            # Bottom left: icons and the character are usually elsewhere.
-            top = height - _WINDOW_SIZE[1] - _TASKBAR - _WINDOW_MARGIN
-            cv2.moveWindow(_WINDOW, _WINDOW_MARGIN, max(top, 0))
+            view = _View((width, height))
             started = last_hand = last_picture = time.monotonic()
-            last_stamp, shown = -1, None
+            last_stamp, shown, wrist = -1, None, None
+            pictures = 0
             while owner is None or owner.is_running():
                 good, picture = camera.read()
                 now = time.monotonic()
@@ -263,43 +401,66 @@ def run(parent: Optional[int] = None) -> None:
                         raise RuntimeError("카메라에서 화면이 안 와요.")
                     time.sleep(0.05)
                     continue
+                pictures += 1
+                if pictures == 1:
+                    first_picture = now
+                elif pictures == _SPEED_PICTURES:
+                    if (now - first_picture) / (pictures - 1) > _SLOW_SECONDS:
+                        logger.warning("Slow camera; using smaller pictures")
+                        _set_size(camera, _FAST_CAMERA_SIZE)
                 last_picture = now
-                picture = cv2.flip(cv2.resize(picture, _CAMERA_SIZE), 1)
+                picture = cv2.flip(picture, 1)
+                size = picture.shape[1], picture.shape[0]
                 image = mediapipe.Image(
                     image_format=mediapipe.ImageFormat.SRGB,
                     data=cv2.cvtColor(picture, cv2.COLOR_BGR2RGB),
                 )
                 last_stamp = max(last_stamp + 1, int((now - started) * 1000))
-                hands = landmarker.detect_for_video(image, last_stamp).hand_landmarks
+                found = landmarker.detect_for_video(image, last_stamp).hand_landmarks
+                hands = [
+                    [(p.x * size[0], p.y * size[1]) for p in hand] for hand in found
+                ]
                 if hands:
                     last_hand = now
-                    points = [
-                        (p.x * _CAMERA_SIZE[0], p.y * _CAMERA_SIZE[1]) for p in hands[0]
-                    ]
-                    pointer = mouse.update(points, now)
+                    leader = leading_hand([hand[_WRIST] for hand in hands], wrist)
+                    wrist = hands[leader][_WRIST]
+                    pointer = mouse.update(hands[leader], now, size)
                     place = (
                         round(pointer.x * (width - 1)),
                         round(pointer.y * (height - 1)),
                     )
-                    # A resting hand leaves the real mouse alone.
-                    if shown is None or math.dist(place, shown) >= 2 or pointer.click:
-                        _move(*place)
-                        shown = place
-                    if pointer.click:
-                        _click(*place)
-                    draw_hand(picture, points, pointer.pinched)
+                    # Nothing can be clicked under the full window. A resting hand
+                    # leaves the real mouse alone.
+                    if not view.full:
+                        moved = shown is None or math.dist(place, shown) >= 2
+                        if moved or pointer.click:
+                            _move(*place)
+                            shown = place
+                        if pointer.click:
+                            _click(*place)
+                    for number, hand in enumerate(hands):
+                        draw_hand(
+                            picture,
+                            hand,
+                            number == leader and pointer.pinched,
+                            [p.z for p in found[number]],
+                        )
                 elif now - last_hand > _MISSED_SECONDS:
                     mouse.lost()
-                    shown = None
+                    shown = wrist = None
                     if now - last_hand > _NO_HAND_SECONDS:
                         return
-                cv2.imshow(_WINDOW, cv2.resize(picture, _WINDOW_SIZE))
+                view.show(picture)
+                if claps is not None and claps.clapped():
+                    view.toggle(picture)
                 if cv2.waitKey(1) & 0xFF == _ESC:
                     return
                 if cv2.getWindowProperty(_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                     return
     finally:
         camera.release()
+        if claps is not None:
+            claps.close()
         cv2.destroyAllWindows()
 
 
@@ -339,6 +500,7 @@ __all__ = [
     "Pointer",
     "command",
     "draw_hand",
+    "leading_hand",
     "root_class_at",
     "run",
 ]

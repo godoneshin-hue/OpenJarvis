@@ -1238,8 +1238,9 @@ listening, or your own wallpaper, which comes back when listening stops.
 
 A click on such a cutout turns the camera on, and another click turns it off. Your hand
 then moves the mouse pointer: point with the index finger, and touch it with the thumb
-to click. A window shows the camera and the points of your hand; closing it, pressing
-Esc, or a minute without a hand turns the camera off. Pictures are not saved or sent.
+to click. A window shows the camera and the points of your hands. Clap to make it fill
+the screen, where a pinch does not click, and again to shrink it. Closing it, pressing
+Esc, or a minute without a hand turns the camera off. Pictures and sound are not saved or sent.
 This needs `uv sync --inexact --extra hand` once; `jarvis listen hand` does the same
 without the character.
 

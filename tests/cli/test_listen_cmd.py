@@ -66,7 +66,10 @@ def test_start_status_stop(state, monkeypatch):
             *("--agent", "orchestrator", "--tools", listen_cmd._DEFAULT_TOOLS),
         ]
         assert str(process.pid) in run(listen, ["status"]).output
+        shown = []
+        monkeypatch.setattr(listen_cmd, "_follow", lambda **kw: shown.append(kw))
         assert "Already listening" in run(listen, ["start"]).output
+        assert shown == [{"from_start": True}]
         assert len(commands) == 1
         assert run(listen, ["stop"]).exit_code == 0
         assert "Not listening" in run(listen, ["status"]).output

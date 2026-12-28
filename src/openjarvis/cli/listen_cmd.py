@@ -145,6 +145,7 @@ def start(
     console = Console(stderr=True)
     if _running() is not None:
         console.print("[yellow]Already listening.[/yellow] Stop: jarvis listen stop")
+        _follow(from_start=True)
         return
 
     cmd = [sys.executable, "-m", "openjarvis.cli", "chat"]
@@ -216,8 +217,13 @@ def start(
         f"[green]Listening.[/green] Say {escape(repr(wake_word))}. "
         "You can close this window. Stop: jarvis listen stop"
     )
+    _follow(from_start=False)
+
+
+def _follow(*, from_start: bool) -> None:
+    """Keep showing the conversation if a person is looking at the terminal."""
     if sys.stdout.isatty():
-        _show_conversation(from_start=False)
+        _show_conversation(from_start=from_start)
 
 
 def _show_conversation(*, from_start: bool) -> None:

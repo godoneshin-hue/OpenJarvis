@@ -21,7 +21,9 @@ def _hand(x, y, gap=1.0, fist=False):
 
 
 def _feed(mouse, hands, start=0.0):
-    return [mouse.update(hand, start + i / 30) for i, hand in enumerate(hands)]
+    return [
+        mouse.update(hand, start + i / 30, (640, 480)) for i, hand in enumerate(hands)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -130,3 +132,10 @@ def test_the_character_turns_the_camera_on_and_off(monkeypatch, tmp_path):
     character.toggle_camera()
     assert process.wait(timeout=5) is not None
     assert character._camera is None
+
+
+def test_the_second_hand_does_not_take_over_the_pointer():
+    left, right = (100.0, 300.0), (500.0, 300.0)
+    assert hand_mouse.leading_hand([left, right], None) == 0
+    assert hand_mouse.leading_hand([left, right], (480.0, 310.0)) == 1
+    assert hand_mouse.leading_hand([right, left], (480.0, 310.0)) == 0

@@ -104,6 +104,9 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     from openjarvis.speech import voice_io
 
     class Mic:
+        threshold = 120.0
+        loudest = 80.0
+
         def __enter__(self):
             return self
 
@@ -144,9 +147,9 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     assert "Voice input error: gone" in result.output
     assert "secret" not in result.output
     assert "Mic A" in result.output
-    assert "Background noise: 30" in result.output
+    assert "Background noise: 30. A voice must be louder than 120." in result.output
     assert result.output.count("OK: 'Hey.'") == 4
-    assert "nothing loud enough" in result.output
+    assert "nothing heard (loudest: 80)" in result.output
     assert chimes == [1]
 
 

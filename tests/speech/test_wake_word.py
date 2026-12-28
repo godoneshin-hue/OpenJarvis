@@ -11,6 +11,7 @@ import wave
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
+import numpy as np
 import pytest
 
 from openjarvis.cli import _voice_chat
@@ -481,3 +482,39 @@ def test_short_korean_request_missed_by_the_hint_is_heard(monkeypatch, chime):
 def test_only_a_clear_request_stops_the_listener(text, start):
     reply = _voice_chat.stop_reply(text)
     assert reply is None if start is None else reply.startswith(start)
+
+
+def _sound(level, seconds):
+    """A steady buzz of the given RMS level, in microphone chunks."""
+    chunk = np.tile(np.array([level, -level], dtype="<i2"), 512).tobytes()
+    return [chunk] * int(seconds * 16000 / 1024)
+
+
+@pytest.mark.parametrize(
+    ("noise", "voice", "heard"),
+    [
+        (19, 200, True),  # a soft voice in a quiet room
+        (19, 60, False),
+        (150, 400, False),  # a noisy room needs a normal voice, as before
+        (150, 1500, True),
+        (0, 200, True),  # a microphone that mutes background noise
+    ],
+)
+def test_threshold_follows_the_background_noise(monkeypatch, noise, voice, heard):
+    monkeypatch.setattr(voice_io, "_MIC_DEAD_SECONDS", 0.01)
+    mic = voice_io.Microphone()
+    for chunk in _sound(noise, 2) + _sound(voice, 1) + _sound(noise, 2):
+        mic._chunks.put(chunk)
+    audio = mic.utterance(silence_seconds=0.6, start_timeout=4)
+    assert (audio is not None) == heard
+    if heard:
+        assert 1.5 < len(audio) / 32000 < 2.3
+        samples = np.frombuffer(audio[44:], dtype="<i2")
+        assert np.abs(samples.astype(int)).max() >= min(voice * 20, 16000) * 0.9
+
+
+def test_breathing_after_a_normal_voice_does_not_delay_the_end():
+    mic = voice_io.Microphone()
+    for chunk in _sound(19, 1) + _sound(2000, 1) + _sound(400, 5):
+        mic._chunks.put(chunk)
+    assert len(mic.utterance(silence_seconds=0.6)) / 32000 < 2.3

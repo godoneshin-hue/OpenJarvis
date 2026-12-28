@@ -409,7 +409,7 @@ def test(wake_word: str) -> None:
     import sounddevice as sd
 
     from openjarvis.cli._voice_chat import VoiceSession, transcribe_wake_word
-    from openjarvis.speech.voice_io import _SILENCE_THRESHOLD, Microphone
+    from openjarvis.speech.voice_io import Microphone
     from openjarvis.speech.wake_word import _WAKE_SILENCE_SECONDS, match_wake_word
 
     process = _running()
@@ -433,7 +433,8 @@ def test(wake_word: str) -> None:
             _, quiet = mic.record(2)
             noise = sorted(quiet)[len(quiet) // 2]
             click.echo(
-                f"3. Background noise: {noise:.0f} (must be below {_SILENCE_THRESHOLD})"
+                f"3. Background noise: {noise:.0f}. "
+                f"A voice must be louder than {mic.threshold:.0f}."
             )
             click.echo(f"4. Say {wake_word!r} each time you are asked, five times.")
             for number in range(1, 6):
@@ -442,7 +443,7 @@ def test(wake_word: str) -> None:
                     silence_seconds=_WAKE_SILENCE_SECONDS, start_timeout=6
                 )
                 if heard is None:
-                    click.echo("      nothing loud enough was heard")
+                    click.echo(f"      nothing heard (loudest: {mic.loudest:.0f})")
                     continue
                 hinted = transcribe_wake_word(backend, heard, wake_word)
                 plain = backend.transcribe(heard, format="wav", language="en").text

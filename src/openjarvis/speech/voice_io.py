@@ -22,6 +22,16 @@ _PRE_ROLL_CHUNKS = 6  # ~0.4 s kept from before speech crosses the threshold
 # followed by silence that may get lost instead of the last syllable.
 _PLAYBACK_TAIL_SECONDS = 0.4
 _QUIET_SHARE = 0.12  # of the loudest moment; softer sound does not count as speech
+_QUIET_SHARE_BELOW_THRESHOLD = 0.25  # the same, for levels under the highest threshold
+# In a quiet room a soft voice is far below the fixed threshold, so the hands-free
+# microphone goes lower: this many times the background noise, within limits.
+_NOISE_FACTOR = 4
+_LOWEST_THRESHOLD = 100
+_NOISE_CHUNKS = 94  # ~6 s, long enough to include pauses between words
+_NOISE_MIN_CHUNKS = 8
+_NOISE_QUANTILE = 0.2
+_LOUD_PEAK = 16000  # softer recordings are amplified to this
+_MAX_GAIN = 20
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
 
 
@@ -96,10 +106,14 @@ class Microphone:
 
     Audio is queued by a callback, so speech that arrives while the caller is
     busy transcribing is not lost.
+
+    *silence_threshold* is the most that is needed to count as speech. In a quiet
+    room less is enough.
     """
 
     def __init__(self, *, silence_threshold: int = _SILENCE_THRESHOLD) -> None:
-        self._threshold = silence_threshold
+        self._highest_threshold = silence_threshold
+        self._levels: deque[float] = deque(maxlen=_NOISE_CHUNKS)
         self._chunks: queue.Queue[bytes] = queue.Queue()
         self._stream = None
         self.loudest = 0.0  # level reached during the last utterance() call
@@ -126,6 +140,20 @@ class Microphone:
     def __exit__(self, *exc_info) -> None:
         self._stream.close()
 
+    @property
+    def threshold(self) -> float:
+        """The level that currently counts as speech."""
+        if len(self._levels) < _NOISE_MIN_CHUNKS:
+            return self._highest_threshold
+        noise = sorted(self._levels)[int(len(self._levels) * _NOISE_QUANTILE)]
+        wanted = max(noise * _NOISE_FACTOR, _LOWEST_THRESHOLD)
+        return min(wanted, self._highest_threshold)
+
+    def _level(self, chunk: bytes) -> float:
+        level = _rms(chunk)
+        self._levels.append(level)
+        return level
+
     def clear(self) -> None:
         """Drop audio that was captured but not used yet."""
         while True:
@@ -138,7 +166,7 @@ class Microphone:
         """Record for a fixed time; return the WAV and the level of each chunk."""
         count = int(seconds * _SAMPLE_RATE / _CHUNK)
         chunks = [self._next_chunk() for _ in range(count)]
-        return _frames_to_wav(chunks, _SAMPLE_RATE), [_rms(c) for c in chunks]
+        return _frames_to_wav(chunks, _SAMPLE_RATE), [self._level(c) for c in chunks]
 
     def utterance(
         self,
@@ -155,9 +183,10 @@ class Microphone:
         while True:
             chunk = self._next_chunk()
             frames.append(chunk)
-            level = _rms(chunk)
+            threshold = self.threshold  # before this chunk counts as noise
+            level = self._level(chunk)
             self.loudest = max(self.loudest, level)
-            if level > self._threshold:
+            if level > threshold:
                 break
             waited += 1
             if start_timeout is not None and waited >= start_timeout * per_second:
@@ -170,19 +199,39 @@ class Microphone:
                 break
             chunk = self._next_chunk()
             speech.append(chunk)
-            level = _rms(chunk)
+            level = self._level(chunk)
             self.loudest = max(self.loudest, level)
             # Next to a voice, a fan or music that alone passes the threshold is
             # quiet. Otherwise the recording would not end with the sentence.
-            floor = max(self._threshold, self.loudest * _QUIET_SHARE)
+            floor = max(
+                threshold,
+                self.loudest * _QUIET_SHARE,
+                min(
+                    self.loudest * _QUIET_SHARE_BELOW_THRESHOLD,
+                    self._highest_threshold,
+                ),
+            )
             quiet = 0 if level > floor else quiet + 1
-        return _frames_to_wav(speech, _SAMPLE_RATE)
+        return _frames_to_wav([_amplified(b"".join(speech))], _SAMPLE_RATE)
 
     def _next_chunk(self) -> bytes:
         try:
             return self._chunks.get(timeout=_MIC_DEAD_SECONDS)
         except queue.Empty:
             raise RuntimeError("The microphone stopped sending audio") from None
+
+
+def _amplified(data: bytes) -> bytes:
+    """Make a soft recording louder; speech detection misses soft voices."""
+    import numpy as np
+
+    samples = np.frombuffer(data, dtype="<i2").astype("float32")
+    # Not the very highest sample, which may be a click of a key.
+    peak = float(np.percentile(np.abs(samples), 99.5)) if samples.size else 0.0
+    gain = min(_LOUD_PEAK / max(peak, 1.0), _MAX_GAIN)
+    if gain <= 1:
+        return data
+    return (samples * gain).clip(-32768, 32767).astype("<i2").tobytes()
 
 
 def _frames_to_wav(frames: list[bytes], sample_rate: int) -> bytes:

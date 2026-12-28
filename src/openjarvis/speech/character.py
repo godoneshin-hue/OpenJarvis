@@ -1,8 +1,9 @@
 """Desktop wallpaper that shows what the hands-free assistant is doing (Windows).
 
 The user picks a picture for each state. One with a transparent background is
-drawn on the user's own wallpaper. The change is not saved in the user's
-profile, and the wallpaper they had before comes back when listening stops.
+drawn on the user's own wallpaper, as large as a desktop icon. The change is not
+saved in the user's profile, and the wallpaper they had before comes back when
+listening stops.
 """
 
 from __future__ import annotations
@@ -42,7 +43,11 @@ _MAX_PATH = 260
 _COLOR_DESKTOP = 1
 _CURRENT_SETTINGS = -1
 _MAX_PICTURE_BYTES = 50_000_000
-_CHARACTER_HEIGHT = 0.85  # of the screen
+_LOGPIXELSY = 90
+_MONITOR_DEFAULTTOPRIMARY = 1
+# At 100 % scaling. A desktop icon with its name is about this tall.
+_CHARACTER_HEIGHT = 100
+_CHARACTER_MARGIN = 24
 
 _wanted: Optional[queue.SimpleQueue[str]] = None
 
@@ -67,12 +72,25 @@ def _set_wallpaper(path: str) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def _screen_size() -> tuple[int, int]:
+def _screen() -> tuple[tuple[int, int], tuple[int, int], float]:
+    """Return the size, the corner above the taskbar, and the scaling."""
     import win32api
+    import win32gui
+    import win32print
 
-    # Unlike GetSystemMetrics, this is not scaled for high resolution screens.
     mode = win32api.EnumDisplaySettings(None, _CURRENT_SETTINGS)
-    return mode.PelsWidth, mode.PelsHeight
+    size = mode.PelsWidth, mode.PelsHeight
+    monitor = win32api.MonitorFromPoint((0, 0), _MONITOR_DEFAULTTOPRIMARY)
+    info = win32api.GetMonitorInfo(monitor)
+    # Windows gives these in smaller units if Python does not handle scaling.
+    ratio = size[1] / info["Monitor"][3]
+    corner = round(info["Work"][2] * ratio), round(info["Work"][3] * ratio)
+    context = win32gui.GetDC(0)
+    try:
+        scaling = win32print.GetDeviceCaps(context, _LOGPIXELSY) / 96
+    finally:
+        win32gui.ReleaseDC(0, context)
+    return size, corner, scaling * ratio
 
 
 def _desktop_color() -> tuple[int, int, int]:
@@ -153,14 +171,15 @@ def _draw(picture: Path, original: str) -> Path:
         if not image.has_transparency_data:
             return picture
         cutout = image.convert("RGBA")
-    size = _screen_size()
+    size, corner, scaling = _screen()
     if original and Path(original).is_file():
         with Image.open(original) as image:
             desktop = ImageOps.fit(image.convert("RGB"), size)
     else:
         desktop = Image.new("RGB", size, _desktop_color())
-    cutout = ImageOps.contain(cutout, (size[0], int(size[1] * _CHARACTER_HEIGHT)))
-    place = (size[0] - cutout.width) // 2, size[1] - cutout.height
+    cutout = ImageOps.contain(cutout, (size[0], round(_CHARACTER_HEIGHT * scaling)))
+    margin = round(_CHARACTER_MARGIN * scaling)
+    place = corner[0] - cutout.width - margin, corner[1] - cutout.height
     desktop.paste(cutout, place, cutout)
     drawn = _DIRECTORY / f"{picture.stem}-drawn.jpg"
     desktop.save(drawn, quality=95, subsampling=0)

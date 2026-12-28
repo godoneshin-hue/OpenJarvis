@@ -14,6 +14,9 @@ from PIL import Image
 from openjarvis.cli import listen_cmd
 from openjarvis.speech import character
 
+# Size, corner above the taskbar, scaling.
+_SCREEN = (1000, 900), (1000, 840), 2.0
+
 
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
@@ -26,7 +29,7 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_get_wallpaper", lambda: shown[-1])
     monkeypatch.setattr(character, "_set_wallpaper", shown.append)
     monkeypatch.setattr(character, "_wanted", None)
-    monkeypatch.setattr(character, "_screen_size", lambda: (160, 90))
+    monkeypatch.setattr(character, "_screen", lambda: _SCREEN)
     monkeypatch.setattr(character, "_desktop_color", lambda: (0, 0, 255))
     monkeypatch.setattr(character.atexit, "register", lambda function: None)
     windows = SimpleNamespace(platform="win32")
@@ -141,12 +144,12 @@ def test_cutout_is_drawn_on_the_users_wallpaper(desktop, tmp_path, wallpaper):
     name = _show(desktop, "listening", len(desktop) + 1)
     assert name == "listening-drawn.jpg"
     with Image.open(desktop[-1]) as shown:
-        assert shown.size == (160, 90)
-        below, above, corner = (
-            shown.getpixel(place) for place in ((80, 85), (80, 25), (2, 2))
+        assert shown.size == _SCREEN[0]
+        below, above, taskbar = (
+            shown.getpixel(place) for place in ((800, 790), (800, 690), (800, 860))
         )
     assert below[0] > 240
-    for pixel in (above, corner):
+    for pixel in (above, taskbar):
         assert pixel[1 if wallpaper else 2] > 240 and pixel[0] < 15
 
 

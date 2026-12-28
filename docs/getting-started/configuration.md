@@ -1232,7 +1232,7 @@ needs `jarvis listen start`.
 
 On Windows, `jarvis listen pictures` lets you choose wallpapers that show whether
 it is waiting, listening, thinking, speaking, or did not understand you. PNG cutouts
-with a transparent background are drawn on your own wallpaper. Skipped ones use the picture for
+with a transparent background are drawn on your own wallpaper, as large as a desktop icon. Skipped ones use the picture for
 listening, or your own wallpaper, which comes back when listening stops.
 `jarvis listen pictures --off` removes them.
 

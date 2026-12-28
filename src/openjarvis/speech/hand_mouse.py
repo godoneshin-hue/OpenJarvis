@@ -55,7 +55,10 @@ _PINCH_FAR = 0.65  # it moves again
 _PINCH_BEGINS_SECONDS = 0.1  # before that, the fingertip already moves
 _PINCH_CLOSED = 0.33
 _PINCH_OPEN = 0.45
-_PINCH_FRAMES = 2  # one alone may be a misreading
+_PINCH_FRAMES = 2  # one alone may be a misreading; also for opening
+# A pinch that goes on and moves is a drag. Shares of the screen, and seconds.
+_DRAG_DISTANCE = 0.025
+_DRAG_SECONDS = 0.2
 # Length of the index finger, relative to the same: photos of fists gave 0.16 to
 # 0.25, and of pinches 0.62 to 0.78.
 _FOLDED = 0.4
@@ -98,6 +101,8 @@ TOGGLE, SOUND = b"t", b"s"
 
 _GA_ROOT = 2
 _MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
+_SWP_NOSIZE_NOZORDER_NOACTIVATE = 0x0001 | 0x0004 | 0x0010
+_DOUBLE_CLICK_SECONDS = 0.35  # less than Windows' usual limit
 _MB_ICONWARNING_TOPMOST = 0x30 | 0x40000
 _DESKTOP_CLASSES = ("Progman", "WorkerW")
 
@@ -132,7 +137,9 @@ class Pointer:
     x: float
     y: float
     pinched: bool = False
-    click: bool = False
+    click: bool = False  # the button goes down now
+    pressed: bool = False  # it is down
+    dragging: bool = False
 
 
 class HandMouse:
@@ -151,8 +158,11 @@ class HandMouse:
         self._held = False
         self._time = 0.0
         self._closed_frames = 0
+        self._open_frames = 0
         # A hand that comes into view with closed fingers must not click.
         self._pinched = True
+        self._pressed_at: Optional[tuple[float, float, float]] = None
+        self._dragging = False
 
     def update(
         self,
@@ -177,22 +187,39 @@ class HandMouse:
         x, y = points[_INDEX_TIP]
         seconds = max(now - self._time, 0.001)
         self._time = now
-        self._follow(
-            self._smooth[0]((x / size[0] - left) / (right - left), seconds),
-            self._smooth[1]((y / size[1] - top) / (bottom - top), seconds),
-            seconds,
-            hold=fist or pinch < (_PINCH_FAR if self._held else _PINCH_NEAR),
-        )
+        x = self._smooth[0]((x / size[0] - left) / (right - left), seconds)
+        y = self._smooth[1]((y / size[1] - top) / (bottom - top), seconds)
+        if self._pressed_at is not None and not self._dragging:
+            since, from_x, from_y = self._pressed_at
+            way = math.hypot(x - from_x, (y - from_y) * _SCREEN_SHAPE)
+            self._dragging = way > _DRAG_DISTANCE and now - since >= _DRAG_SECONDS
+        if self._dragging:  # opening the fingers must not move what is dropped
+            hold = pinch > _PINCH_OPEN
+        else:
+            hold = fist or pinch < (_PINCH_FAR if self._held else _PINCH_NEAR)
+        self._follow(x, y, seconds, hold=hold)
 
         click = False
         closed = pinch < _PINCH_CLOSED and not fist
         self._closed_frames = self._closed_frames + 1 if closed else 0
+        # The fingers of a moving hand can look like a fist.
+        opened = pinch >= _PINCH_OPEN and not fist
+        self._open_frames = self._open_frames + 1 if opened else 0
         if self._pinched:
-            self._pinched = pinch < _PINCH_OPEN or fist
+            if self._open_frames >= (_PINCH_FRAMES if self._pressed_at else 1):
+                self._pinched = self._dragging = False
+                self._pressed_at = None
         elif self._closed_frames >= _PINCH_FRAMES:
             self._pinched = click = True
+            self._pressed_at = now, x, y
         x, y = (min(max(value, 0.0), 1.0) for value in self._place)
-        return Pointer(x, y, pinched=closed, click=click)
+        return Pointer(
+            *(x, y),
+            pinched=closed or self._pressed_at is not None,
+            click=click,
+            pressed=self._pressed_at is not None,
+            dragging=self._dragging,
+        )
 
     def _follow(self, x: float, y: float, seconds: float, *, hold: bool) -> None:
         """Move the pointer for a hand at *x*, *y*, unless it has to *hold* still."""
@@ -200,7 +227,8 @@ class HandMouse:
         last_x, last_y = self._hand or (x, y)
         self._hand = x, y
         if hold and not first:
-            if not self._held:  # back to where the hand pointed before the pinch
+            # Back to where the hand pointed before the pinch.
+            if not self._held and not self._dragging:
                 begin = self._time - _PINCH_BEGINS_SECONDS
                 earlier = [place for when, *place in self._places if when <= begin]
                 self._place = tuple(earlier[-1]) if earlier else self._place
@@ -304,17 +332,71 @@ def _classes_at(x: int, y: int) -> tuple[str, str]:
     return win32gui.GetClassName(window), win32gui.GetClassName(root)
 
 
-def _click(x: int, y: int) -> None:
-    """Click, or double-click where a single click only selects an icon."""
-    import win32api
+class _Button:
+    """The left mouse button, held down as long as the fingers touch."""
 
-    control, window = _classes_at(x, y)
-    icons = window in _DESKTOP_CLASSES or (
-        window == "CabinetWClass" and control == "DirectUIHWND"
-    )
-    for _ in range(2 if icons else 1):
-        win32api.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0)
-        win32api.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0)
+    def __init__(self) -> None:
+        self.down = False
+
+    def press(self, x: int, y: int) -> None:
+        import win32api
+
+        self.down, self._at, self._since = True, (x, y), time.monotonic()
+        self._dragged = False
+        control, window = _classes_at(x, y)
+        # There a single click only selects.
+        self._opens_twice = window in _DESKTOP_CLASSES or (
+            window == "CabinetWClass" and control == "DirectUIHWND"
+        )
+        # Windows would wait for the button to go up before the hand is looked at
+        # again, so the camera's own window is moved without it.
+        self._own = _own_window_at(x, y)
+        if self._own is None:
+            win32api.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0)
+
+    def drag(self, x: int, y: int) -> None:
+        self._dragged = True
+        if self.down and self._own is not None:
+            import win32gui
+
+            window, left, top = self._own
+            place = left + x - self._at[0], top + y - self._at[1]
+            win32gui.SetWindowPos(
+                window, 0, *place, 0, 0, _SWP_NOSIZE_NOZORDER_NOACTIVATE
+            )
+
+    def release(self, *, lost: bool = False) -> None:
+        """Let go, because the fingers opened or the hand is *lost*."""
+        if not self.down:
+            return
+        import win32api
+
+        self.down = False
+        clicks = 0
+        click = not (self._dragged or lost)
+        if self._own is None:
+            win32api.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0)
+            if self._opens_twice and click:
+                # After a long pinch, its click is too old to be the first of two.
+                quick = time.monotonic() - self._since < _DOUBLE_CLICK_SECONDS
+                clicks = 1 if quick else 2
+        elif click:
+            clicks = 1
+        for _ in range(clicks):
+            win32api.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0)
+            win32api.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0)
+
+
+def _own_window_at(x: int, y: int) -> Optional[tuple[int, int, int]]:
+    """Return the window at a point and its place, if this process made it."""
+    import win32gui
+    import win32process
+
+    root = win32gui.GetAncestor(win32gui.WindowFromPoint((x, y)), _GA_ROOT)
+    if win32process.GetWindowThreadProcessId(root)[1] != os.getpid():
+        return None
+    left, top, _, _ = win32gui.GetWindowRect(root)
+    return root, left, top
 
 
 def _set_size(camera: Any, size: tuple[int, int]) -> None:
@@ -619,8 +701,10 @@ class HandCamera:
         """
         import cv2
 
+        from openjarvis.speech import character_window
+
         width, height = _screen_size()
-        mouse, cursor = HandMouse(), _Cursor()
+        mouse, cursor, button = HandMouse(), _Cursor(), _Button()
         wrist = size = None
         times: list[tuple[float, float]] = []  # of each picture, and until it is used
         clicked = -_CLICK_SECONDS
@@ -631,6 +715,7 @@ class HandCamera:
             cv2.pollKey()
             if full:
                 view.toggle(self._starting)
+            character_window.bring_to_front()  # the camera window may cover it
             last_hand = None
             while not ended():
                 news = camera.picture(_GLIDE_SECONDS)
@@ -660,17 +745,23 @@ class HandCamera:
                             round(pointer.x * (width - 1)),
                             round(pointer.y * (height - 1)),
                         )
-                        cursor.aim(place, at_once=pointer.click)
+                        ends = button.down and not pointer.pressed
+                        cursor.aim(place, at_once=pointer.click or ends)
                         if pointer.click:
                             clicked = now
-                            _click(*place)
+                            button.press(*place)
+                        elif pointer.dragging:
+                            button.drag(*place)
+                        elif ends:
+                            button.release()
                     for number, hand in enumerate(hands):
                         draw_hand(
                             picture,
                             hand,
                             number == leader and pointer.pinched,
                             [p.z for p in found[number]],
-                            clicked=number == leader and now - clicked < _CLICK_SECONDS,
+                            clicked=number == leader
+                            and (button.down or now - clicked < _CLICK_SECONDS),
                         )
                     times.append((now, time.monotonic() - now))
                     if len(times) == _REPORT_PICTURES:
@@ -678,16 +769,21 @@ class HandCamera:
                 elif now - last_hand > _MISSED_SECONDS:
                     mouse.lost()
                     cursor.lost()
+                    button.release(lost=True)
                     wrist = None
                     if now - last_hand > _NO_HAND_SECONDS:
                         return
                 view.show(picture)
                 if clapped():
+                    mouse.lost()
                     cursor.lost()
+                    button.release(lost=True)
                     view.toggle(picture)
+                    character_window.bring_to_front()
                 if self._closed():
                     return
         finally:
+            button.release(lost=True)
             camera.close()
             cv2.destroyAllWindows()
             cv2.pollKey()

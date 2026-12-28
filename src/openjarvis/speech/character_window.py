@@ -1,6 +1,7 @@
 """A small window without a frame that shows a cutout picture (Windows).
 
-It stays above other windows. It can be dragged to another place, which it keeps, and
+It stays above other windows, and gets above those that do the same when its picture
+changes. It can be dragged to another place, which it keeps, and
 tells when it is clicked.
 """
 
@@ -10,6 +11,7 @@ import ctypes
 import json
 import logging
 import queue
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -29,7 +31,10 @@ _WS_POPUP = 0x80000000
 # Layered, no button in the taskbar, topmost, does not take the keyboard.
 _EX_STYLE = 0x00080000 | 0x00000080 | 0x00000008 | 0x08000000
 _SW_HIDE, _SW_SHOWNOACTIVATE = 0, 4
-_SWP_NOSIZE, _SWP_NOZORDER, _SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
+_SWP_NOSIZE, _SWP_NOMOVE = 0x0001, 0x0002
+_SWP_NOZORDER, _SWP_NOACTIVATE = 0x0004, 0x0010
+_HWND_TOPMOST = -1
+_CLASS_NAME = "OpenJarvisCharacter"
 _ULW_ALPHA = 2
 _AC_SRC_ALPHA = 1
 _IDC_HAND = 32649
@@ -166,7 +171,7 @@ class CharacterWindow:
             self._user32.SetThreadDpiAwarenessContext(_PER_MONITOR_AWARE_V2)
             self._scaling = self._user32.GetDpiForSystem() / 96
             window_class = win32gui.WNDCLASS()
-            window_class.lpszClassName = "OpenJarvisCharacter"
+            window_class.lpszClassName = _CLASS_NAME
             window_class.lpfnWndProc = self._handle
             window_class.hCursor = win32gui.LoadCursor(0, _IDC_HAND)
             window_class.hInstance = win32gui.GetModuleHandle(None)
@@ -282,6 +287,7 @@ class CharacterWindow:
             self._loaded[key] = _pixels(picture, round(_HEIGHT * self._scaling))
         self._paint(*self._loaded[key])
         win32gui.ShowWindow(self._window, _SW_SHOWNOACTIVATE)
+        bring_to_front()  # when it is called, for one
 
     def _paint(self, pixels: bytes, size: tuple[int, int]) -> None:
         api = self._user32
@@ -326,4 +332,18 @@ class CharacterWindow:
             api.ReleaseDC(None, screen)
 
 
-__all__ = ["CharacterWindow"]
+def bring_to_front() -> None:
+    """Put the character above every other window; from any process."""
+    if sys.platform != "win32":
+        return
+    import win32gui
+
+    try:
+        if window := win32gui.FindWindow(_CLASS_NAME, None):
+            flags = _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE
+            win32gui.SetWindowPos(window, _HWND_TOPMOST, 0, 0, 0, 0, flags)
+    except win32gui.error:
+        logger.warning("Could not bring the character to the front", exc_info=True)
+
+
+__all__ = ["CharacterWindow", "bring_to_front"]

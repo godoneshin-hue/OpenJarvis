@@ -149,6 +149,20 @@ def test_a_camera_that_does_not_open_is_reported(monkeypatch):
         hand_mouse._Camera().picture(5)
 
 
+@pytest.fixture
+def button(monkeypatch):
+    """A mouse button; its events, the window under it, and its own window."""
+    desk = SimpleNamespace(events=[], classes=("Button", "App"), own=None, moved=[])
+    api = SimpleNamespace(mouse_event=lambda *event: desk.events.append(event[0]))
+    gui = SimpleNamespace(SetWindowPos=lambda *args: desk.moved.append(args[:4]))
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setattr(hand_mouse, "_classes_at", lambda x, y: desk.classes)
+    monkeypatch.setattr(hand_mouse, "_own_window_at", lambda x, y: desk.own)
+    desk.button = hand_mouse._Button()
+    return desk
+
+
 @pytest.mark.parametrize(
     ("classes", "clicks"),
     [
@@ -158,13 +172,71 @@ def test_a_camera_that_does_not_open_is_reported(monkeypatch):
         (("Chrome_RenderWidgetHostHWND", "Chrome_WidgetWin_1"), 1),
     ],
 )
-def test_icons_are_opened_and_buttons_are_clicked(monkeypatch, classes, clicks):
-    events = []
-    api = SimpleNamespace(mouse_event=lambda *event: events.append(event[0]))
-    monkeypatch.setitem(hand_mouse.sys.modules, "win32api", api)
-    monkeypatch.setattr(hand_mouse, "_classes_at", lambda x, y: classes)
-    hand_mouse._click(1, 2)
-    assert events == [2, 4] * clicks
+def test_icons_are_opened_and_buttons_are_clicked(button, classes, clicks):
+    button.classes = classes
+    button.button.press(1, 2)
+    assert button.events == [2], "it stays down, to drag"
+    button.button.release()
+    button.button.release(lost=True)
+    assert button.events == [2, 4] * clicks
+
+
+def test_a_long_pinch_still_opens_an_icon(button, monkeypatch):
+    monkeypatch.setattr(hand_mouse, "_DOUBLE_CLICK_SECONDS", 0)
+    button.classes = ("SysListView32", "Progman")
+    button.button.press(1, 2)
+    button.button.release()
+    assert button.events == [2, 4] * 3
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_dragged_icon_is_not_opened(button, lost):
+    button.classes = ("SysListView32", "Progman")
+    button.button.press(1, 2)
+    if not lost:
+        button.button.drag(50, 60)
+    button.button.release(lost=lost)
+    assert button.events == [2, 4]
+
+
+def test_the_cameras_own_window_is_moved_without_the_button(button):
+    button.own = 7, 100, 200
+    button.button.press(110, 205)
+    button.button.drag(160, 185)
+    button.button.release()
+    assert button.moved == [(7, 0, 150, 180)] and button.events == []
+    button.button.press(110, 205)  # for example on its close button
+    button.button.release()
+    assert button.events == [2, 4]
+
+
+def test_a_held_pinch_drags_until_the_fingers_open():
+    mouse = HandMouse()
+    start = _feed(mouse, [_hand(300, 200)] * 10)[-1]
+    resting = _feed(mouse, [_hand(300, 200, 0.2)] * 15, 1.0)
+    assert resting[-1].pressed and not resting[-1].dragging
+    assert resting[-1].x == start.x
+    moving = _feed(mouse, [_hand(300 + 8 * i, 200, 0.2) for i in range(20)], 1.5)
+    assert all(p.pressed for p in moving) and moving[-1].dragging
+    steps = [b.x - a.x for a, b in zip(moving, moving[1:])]
+    assert max(steps) < 0.06 and moving[-1].x - start.x > 0.3
+    # Neither a single misread picture nor something like a fist drops it.
+    odd = [_hand(452, 200, 0.6), _hand(452, 200, 0.2), _hand(452, 200, 0.2, fist=True)]
+    assert all(p.pressed for p in _feed(mouse, odd * 3, 2.2))
+    held = _feed(mouse, [_hand(452, 200, 0.2)] * 20, 2.6)[-1]
+    opening = [_hand(452 + 5 * i, 200, 0.5 + i / 10) for i in range(4)]
+    dropped = _feed(mouse, opening, 3.3)
+    assert not dropped[-1].pressed and not any(p.click for p in dropped)
+    assert dropped[1].x == pytest.approx(held.x, abs=0.01)
+
+
+def test_a_quick_pinch_of_a_moving_hand_is_a_click():
+    mouse = HandMouse()
+    _feed(mouse, [_hand(300, 200)] * 10)
+    pinch = [_hand(300 + 6 * i, 200, 0.2) for i in range(5)]
+    pointers = _feed(mouse, [*pinch, *[_hand(330, 200)] * 3], 1.0)
+    assert sum(p.click for p in pointers) == 1
+    assert not any(p.dragging for p in pointers) and not pointers[-1].pressed
 
 
 def test_only_the_expected_model_is_used(monkeypatch, tmp_path):

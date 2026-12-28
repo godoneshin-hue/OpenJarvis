@@ -212,3 +212,20 @@ def test_pictures_from_a_zip(desktop, tmp_path):
     assert "idle, confused" in result.output
     names = {path.name for path in character._DIRECTORY.iterdir()}
     assert names == {"idle.png", "confused.png"}
+
+
+def test_the_character_is_put_above_other_windows(monkeypatch):
+    placed = []
+    gui = SimpleNamespace(
+        error=OSError,
+        FindWindow=lambda name, title: 7,
+        SetWindowPos=lambda *args: placed.append(args),
+    )
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setattr(sys, "platform", "win32")
+    character_window.bring_to_front()
+    topmost, not_moved_resized_or_activated = -1, 0x13
+    assert placed == [(7, topmost, 0, 0, 0, 0, not_moved_resized_or_activated)]
+    gui.FindWindow = lambda name, title: 0  # there is no character
+    character_window.bring_to_front()
+    assert len(placed) == 1

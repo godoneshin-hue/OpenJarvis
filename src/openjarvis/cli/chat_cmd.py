@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from typing import List, Optional
@@ -33,6 +34,8 @@ from openjarvis.core.types import Message, Role
 from openjarvis.memory import publish_completed_exchange
 
 logger = logging.getLogger(__name__)
+
+_SPOKEN_REPLY_TIMEOUT_SECONDS = 20
 
 
 def _safe_rich_label(value: object) -> str:
@@ -189,10 +192,13 @@ def chat(
 
     # Resolve engine
     from openjarvis.engine import get_engine
+    from openjarvis.engine.cloud import TIMEOUT_ENV
     from openjarvis.intelligence import register_builtin_models
 
     register_builtin_models()
 
+    if wake_word:  # nobody waits two minutes for a spoken reply
+        os.environ.setdefault(TIMEOUT_ENV, str(_SPOKEN_REPLY_TIMEOUT_SECONDS))
     resolved = get_engine(config, engine_key)
     if resolved is None:
         console.print("[red]No inference engine available.[/red]")

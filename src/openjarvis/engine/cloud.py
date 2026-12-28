@@ -5,6 +5,7 @@ OpenAI, Anthropic, Google, MiniMax, DeepSeek, and Atlas Cloud API backends.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -25,6 +26,10 @@ from openjarvis.engine._base import (
 from openjarvis.engine._stubs import StreamChunk
 
 logger = logging.getLogger(__name__)
+
+# How long Gemini may take to answer. The other clients have limits of their own.
+TIMEOUT_ENV = "OPENJARVIS_GEMINI_TIMEOUT"
+_TIMEOUT_SECONDS = 120.0
 
 # Pricing per million tokens (input, output)
 PRICING: Dict[str, tuple[float, float]] = {
@@ -451,7 +456,12 @@ class CloudEngine(InferenceEngine):
             try:
                 from google import genai
 
-                self._google_client = genai.Client(api_key=gemini_key)
+                # Without this, Google's library waits forever.
+                seconds = float(os.environ.get(TIMEOUT_ENV) or _TIMEOUT_SECONDS)
+                self._google_client = genai.Client(
+                    api_key=gemini_key,
+                    http_options={"timeout": round(seconds * 1000)},
+                )
             except ImportError as exc:
                 logger.warning(
                     "A Gemini API key is set, but Google's library does not load"
@@ -970,12 +980,18 @@ class CloudEngine(InferenceEngine):
                 if response_format.schema:
                     config.response_schema = response_format.schema
 
-        t0 = time.monotonic()
-        resp = self._google_client.models.generate_content(
+        generate = functools.partial(
+            self._google_client.models.generate_content,
             model=model,
             contents=contents,
             config=config,
         )
+        t0 = time.monotonic()
+        try:
+            resp = generate()
+        except httpx.TransportError as exc:  # no answer, or the connection broke
+            logger.warning("Gemini did not answer (%r); trying once more", exc)
+            resp = generate()
         elapsed = time.monotonic() - t0
 
         # Extract text and function_call parts from response

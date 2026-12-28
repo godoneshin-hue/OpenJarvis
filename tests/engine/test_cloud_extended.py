@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest import mock
 
+import httpx
 import pytest
 
 from openjarvis.core.registry import EngineRegistry
@@ -15,6 +16,7 @@ from openjarvis.engine.cloud import (
     _GOOGLE_MODELS,
     _OPENAI_MODELS,
     PRICING,
+    TIMEOUT_ENV,
     CloudEngine,
     _is_anthropic_model,
     _is_google_model,
@@ -351,6 +353,31 @@ class TestCloudGemini:
                 EngineRegistry.register_value("cloud", CloudEngine)
             engine = CloudEngine()
         assert engine._google_client is not None
+
+    def test_a_gemini_that_does_not_answer_is_asked_once_more(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GEMINI_API_KEY", "test")
+        monkeypatch.setenv(TIMEOUT_ENV, "20")
+        google = mock.MagicMock()
+        modules = {
+            "google": google,
+            "google.genai": google.genai,
+            "google.genai.types": google.genai.types,
+        }
+        with mock.patch.dict("sys.modules", modules):
+            engine = CloudEngine()
+            options = google.genai.Client.call_args.kwargs["http_options"]
+            assert options == {"timeout": 20_000}  # it would wait forever
+            generate = google.genai.Client.return_value.models.generate_content
+            messages = [Message(role=Role.USER, content="Hi")]
+            hung = httpx.ReadTimeout("timed out")
+            generate.side_effect = [hung, _fake_gemini_response(content="Hello")]
+            result = engine.generate(messages, model="gemini-2.5-pro")
+            assert result["content"] == "Hello"
+            generate.side_effect = [hung, hung]
+            with pytest.raises(httpx.ReadTimeout):
+                engine.generate(messages, model="gemini-2.5-pro")
 
     def test_gemini_2_5_pro_generate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         engine = _make_cloud_engine(monkeypatch)

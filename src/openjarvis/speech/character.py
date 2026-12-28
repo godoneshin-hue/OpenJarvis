@@ -9,6 +9,8 @@ listening stops.
 from __future__ import annotations
 
 import atexit
+import hashlib
+import io
 import json
 import logging
 import queue
@@ -48,6 +50,7 @@ _MONITOR_DEFAULTTOPRIMARY = 1
 # At 100 % scaling. A desktop icon with its name is about this tall.
 _CHARACTER_HEIGHT = 100
 _CHARACTER_MARGIN = 24
+_SAME_PICTURE = 2  # mean difference of gray levels
 
 _wanted: Optional[queue.SimpleQueue[str]] = None
 
@@ -181,17 +184,49 @@ def _draw(picture: Path, original: str) -> Path:
     margin = round(_CHARACTER_MARGIN * scaling)
     place = corner[0] - cutout.width - margin, corner[1] - cutout.height
     desktop.paste(cutout, place, cutout)
-    drawn = _DIRECTORY / f"{picture.stem}-drawn.jpg"
-    desktop.save(drawn, quality=95, subsampling=0)
+    content = io.BytesIO()
+    desktop.save(content, "JPEG", quality=95, subsampling=0)
+    # A new name each time, since Windows may keep showing an old file's content.
+    digest = hashlib.sha256(content.getbuffer()).hexdigest()[:12]
+    for old in _DIRECTORY.glob(f"{picture.stem}-drawn*.jpg"):
+        old.unlink()
+    drawn = _DIRECTORY / f"{picture.stem}-drawn-{digest}.jpg"
+    drawn.write_bytes(content.getbuffer())
     return drawn
+
+
+def _is_ours(path: str) -> bool:
+    """Whether the wallpaper at *path* is one that :func:`_draw` made.
+
+    After a reboot Windows can show its own working copy of it, which must not
+    be taken for the user's wallpaper.
+    """
+    from PIL import Image, ImageChops, ImageStat
+
+    if not path or not Path(path).is_file():
+        return False
+    if Path(path).parent == _DIRECTORY:
+        return True
+    if Path(path).suffix:
+        return False
+
+    def small(name: str | Path) -> Image.Image:
+        with Image.open(name) as image:
+            return image.convert("L").resize((64, 36))
+
+    shown = small(path)
+    return any(
+        ImageStat.Stat(ImageChops.difference(shown, small(drawn))).mean[0]
+        < _SAME_PICTURE
+        for drawn in _DIRECTORY.glob("*-drawn*.jpg")
+    )
 
 
 def _work(wanted: queue.SimpleQueue[str]) -> None:
     shown = None
     drawn: dict[tuple, Path] = {}
     try:
-        current = _get_wallpaper()
-        if not current or Path(current).parent != _DIRECTORY:
+        if not _is_ours(_get_wallpaper()):
             # Left over from a listener that could not clean up, before a reboot.
             _ORIGINAL_FILE.unlink(missing_ok=True)
     except Exception:

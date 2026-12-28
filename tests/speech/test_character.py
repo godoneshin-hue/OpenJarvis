@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 import zipfile
@@ -142,7 +143,7 @@ def test_cutout_is_drawn_on_the_users_wallpaper(desktop, tmp_path, wallpaper):
     character.choose("listening", cutout)
     character.start()
     name = _show(desktop, "listening", len(desktop) + 1)
-    assert name == "listening-drawn.jpg"
+    assert name.startswith("listening-drawn-")
     with Image.open(desktop[-1]) as shown:
         assert shown.size == _SCREEN[0]
         below, above, taskbar = (
@@ -159,6 +160,31 @@ def test_saved_copy_of_the_original_is_not_taken_for_one_of_ours(desktop, tmp_pa
     copy.write_bytes(b"theme picture")
     desktop.append(str(copy))
     assert character._original() == str(copy)
+
+
+@pytest.mark.parametrize("changed_by_user", [False, True])
+def test_working_copy_of_ours_is_not_taken_for_the_original(
+    desktop, tmp_path, changed_by_user
+):
+    """The PC was turned off while the character was shown."""
+    cutout = tmp_path / "cutout.png"
+    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(cutout)
+    character.choose("idle", cutout)
+    saved = character._DIRECTORY / "original.jpg"
+    Image.new("RGB", (400, 400), (0, 255, 0)).save(saved)
+    ours = character._draw(character._chosen("idle"), str(saved))
+    character._ORIGINAL_FILE.write_text(json.dumps({"path": str(saved)}))
+    working_copy = tmp_path / "TranscodedWallpaper"
+    if changed_by_user:
+        Image.new("RGB", (400, 400), (0, 0, 255)).save(working_copy, "JPEG")
+    else:
+        working_copy.write_bytes(ours.read_bytes())
+    desktop.append(str(working_copy))
+    character.start()
+    _show(desktop, "idle", 3)
+    with Image.open(character._original()) as original:
+        pixel = original.getpixel((390, 390))
+    assert pixel[2 if changed_by_user else 1] > 240 and pixel[0] < 15
 
 
 def test_pictures_from_a_zip(desktop, tmp_path):

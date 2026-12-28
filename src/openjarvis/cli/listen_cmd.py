@@ -430,6 +430,22 @@ def status() -> None:
     click.echo(f"Listening (PID {process.pid})." if process else "Not listening.")
 
 
+def _check_claps(wav: bytes) -> None:
+    """Print what the loud sounds of a recording were taken for."""
+    from openjarvis.speech import clap, hand_mouse
+
+    try:
+        found = clap.claps_in(
+            wav[44:],
+            hand_mouse.sound_model,
+            lambda message: click.echo(f"      {message}"),
+        )
+    except Exception as exc:  # an optional package, or no network the first time
+        click.echo(f"      not available: {exc}")
+        return
+    click.echo(f"      {'OK: two claps' if found else 'NO: not heard as two claps'}")
+
+
 @listen.command()
 @click.option("--wake-word", default=_DEFAULT_WAKE_WORD, show_default=True)
 def test(wake_word: str) -> None:
@@ -487,8 +503,12 @@ def test(wake_word: str) -> None:
                     f"{len(heard) / 32000:.1f}s"
                 )
                 mic.clear()
+            click.echo("5. Clap twice within the next 5 seconds.")
+            mic.clear()
+            recorded, _ = mic.record(5)
+            _check_claps(recorded)
             speaker = sd.query_devices(kind="output")["name"]
-            click.echo(f"5. Answering on: {speaker}")
+            click.echo(f"6. Answering on: {speaker}")
             session.acknowledge_wake()
     except Exception as exc:
         raise click.ClickException(f"Audio: {exc}") from exc

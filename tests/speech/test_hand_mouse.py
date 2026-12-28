@@ -125,7 +125,7 @@ def test_the_character_turns_the_camera_on_and_off(monkeypatch, tmp_path):
     monkeypatch.setattr(character, "DEFAULT_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(character, "_camera", None)
     sleeper = [hand_mouse.sys.executable, "-c", "import time; time.sleep(60)"]
-    monkeypatch.setattr(hand_mouse, "command", lambda parent: sleeper)
+    monkeypatch.setattr(hand_mouse, "command", lambda parent, full: sleeper)
     character.toggle_camera()
     process = character._camera
     assert process.poll() is None

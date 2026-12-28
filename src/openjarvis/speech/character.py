@@ -6,6 +6,7 @@ saved in the user's profile, and the wallpaper they had before comes back when
 listening stops.
 
 A click on such a character turns the camera on or off, to use a hand as the mouse.
+Two claps turn it on, too.
 """
 
 from __future__ import annotations
@@ -296,8 +297,18 @@ def _is_on_character(x: int, y: int) -> bool:
     return root_class_at(x, y)[1] in DESKTOP_CLASSES  # not covered by a window
 
 
-def toggle_camera() -> None:
-    """Turn the hand pointer on, or off if it is on."""
+def _open_camera_large() -> None:
+    """React to two claps. While the camera is on, it listens for them itself."""
+    if _camera is None or _camera.poll() is not None:
+        print("Two claps: opening the camera.", flush=True)  # for the log
+        toggle_camera(full=True)
+
+
+def toggle_camera(*, full: bool = False) -> None:
+    """Turn the hand pointer on, or off if it is on.
+
+    With *full* its window fills the screen.
+    """
     global _camera
     import psutil
 
@@ -315,7 +326,7 @@ def toggle_camera() -> None:
         return
     with open(DEFAULT_CONFIG_DIR / "camera.log", "w", encoding="utf-8") as log:
         _camera = subprocess.Popen(
-            hand_mouse.command(os.getpid()),
+            hand_mouse.command(os.getpid(), full=full),
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -344,6 +355,8 @@ def _watch_clicks() -> None:
 
 def start() -> None:
     """Let :func:`show` change the wallpaper from now on."""
+    from openjarvis.speech import clap, hand_mouse
+
     global _wanted
     if sys.platform != "win32" or _wanted is not None:
         return
@@ -353,6 +366,12 @@ def start() -> None:
         target=_work, args=(_wanted,), name="character", daemon=True
     ).start()
     threading.Thread(target=_watch_clicks, name="character-click", daemon=True).start()
+    threading.Thread(
+        target=clap.watch,
+        args=(hand_mouse.sound_model, _open_camera_large),
+        name="clap",
+        daemon=True,
+    ).start()
     atexit.register(restore)
 
 

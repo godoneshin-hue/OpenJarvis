@@ -33,6 +33,7 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_screen", lambda: _SCREEN)
     monkeypatch.setattr(character, "_desktop_color", lambda: (0, 0, 255))
     monkeypatch.setattr(character, "_clicked_at", lambda: None)
+    monkeypatch.setattr("openjarvis.speech.clap.watch", lambda *args: None)
     monkeypatch.setattr(character, "_spot", None)
     monkeypatch.setattr(character, "_camera", None)
     monkeypatch.setattr(character.atexit, "register", lambda function: None)

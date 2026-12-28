@@ -138,6 +138,9 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     )
     chimes = []
     monkeypatch.setattr(voice_io, "Microphone", Mic)
+    monkeypatch.setattr(
+        "openjarvis.speech.clap.classifier", lambda model: lambda window: {}
+    )
     monkeypatch.setattr(voice_io, "play_chime", lambda: chimes.append(1))
     monkeypatch.setattr(VoiceSession, "get_stt_backend", lambda self: backend)
     monkeypatch.setitem(
@@ -157,6 +160,7 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     assert "Background noise: 30. A voice must be louder than 120." in result.output
     assert result.output.count("OK: 'Hey.'") == 4
     assert "nothing heard (loudest: 80)" in result.output
+    assert "NO: not heard as two claps" in result.output
     assert chimes == [1]
 
 

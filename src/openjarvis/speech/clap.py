@@ -25,9 +25,12 @@ MODEL_SHA256 = "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf
 _SAMPLE_RATE = 16000
 _CHUNK = 512  # 32 ms
 _WINDOW = 15600  # samples the model looks at, ~1 s
-_LOUD_PEAK = 0.12  # of full scale; a clap near the computer is much louder
-_SUDDEN = 4.0  # times the peak of the moments before
-_BEFORE_CHUNKS = 5
+_LOUD_PEAK = 0.04  # of full scale; some microphones make a clap that soft
+_MODEL_PEAK = 0.25  # what the model gets, since it misses soft sounds
+_NEXT_CHUNKS = 28  # ~0.9 s, in which the second clap of two has to come
+_SUDDEN = 2.5  # times the peak of the moments before
+_BEFORE_CHUNKS = 3
+_ECHO_CHUNKS = 4  # ~0.13 s, in which another peak belongs to the same sound
 _AFTER_CHUNKS = 9  # ~0.3 s, to hear how the sound ends
 _PAUSE_CHUNKS = 38  # ~1.2 s without a bang, so that applause counts once
 _CLAPS = ("Clapping", "Hands", "Applause", "Finger snapping")
@@ -36,8 +39,9 @@ _BANGS = ("Cap gun", "Gunshot, gunfire", "Explosion", "Slap, smack", "Whip")
 _OTHERS = (
     *("Speech", "Knock", "Door", "Wood", "Typing", "Computer keyboard", "Mouse"),
     *("Cough", "Sneeze", "Laughter", "Animal", "Walk, footsteps", "Tap", "Glass"),
+    *("Music", "Drum"),
 )
-_CLAP_SCORE = 0.12
+_CLAP_SCORE = 0.08
 _BANG_SCORE = 0.1
 
 
@@ -54,50 +58,87 @@ def is_clap(scores: Mapping[str, float]) -> bool:
 
 
 class ClapDetector:
-    """Find claps in chunks of 512 samples (mono, 16 kHz, -1 to 1)."""
+    """Find claps in chunks of 512 samples (mono, 16 kHz, -1 to 1).
 
-    def __init__(self, classify: Callable[[Any], Mapping[str, float]]) -> None:
+    With *twice*, a single one is ignored. *report* gets what each loud and sudden
+    sound was taken for.
+    """
+
+    def __init__(
+        self,
+        classify: Callable[[Any], Mapping[str, float]],
+        *,
+        twice: bool = False,
+        report: Callable[[str], None] = lambda message: None,
+    ) -> None:
         import numpy as np
 
         self._np = np
-        self._classify = classify
+        self._classify, self._twice, self._report = classify, twice, report
         self._sound: deque = deque(
             [np.zeros(_CHUNK, "float32")] * (_WINDOW // _CHUNK + 1),
             maxlen=_WINDOW // _CHUNK + 1,
         )
         self._peaks: deque[float] = deque(maxlen=_BEFORE_CHUNKS)
-        self._look_in = self._pause = 0
+        self._time = 0  # in chunks, as are the times below
+        self._bangs: list[int] = []  # recent loud and sudden sounds
+        self._looks: list[int] = []  # when to look at them
+        self._clap_at: Optional[int] = None  # the last that sounded like a clap
+        self._quiet_until = 0
 
     def feed(self, chunk: Any) -> bool:
         """Take the next chunk; return True when a clap was heard just before."""
-        np = self._np
-        peak = float(np.abs(chunk).max())
+        self._time += 1
+        now = self._time
+        peak = float(self._np.abs(chunk).max())
         self._sound.append(chunk)
         before = max(self._peaks, default=0.0)
         self._peaks.append(peak)
-        self._pause = max(self._pause - 1, 0)
-        if self._look_in:
-            self._look_in -= 1
-            if self._look_in == 0:
-                window = np.concatenate(self._sound)[-_WINDOW:]
-                if is_clap(self._classify(window)):
-                    self._pause = _PAUSE_CHUNKS
-                    return True
-        elif peak >= max(_LOUD_PEAK, before * _SUDDEN):
-            if self._pause:
-                self._pause = _PAUSE_CHUNKS
-            else:
-                self._look_in = _AFTER_CHUNKS
-        return False
+
+        if peak >= max(_LOUD_PEAK, before * _SUDDEN):
+            if now < self._quiet_until:
+                self._quiet_until = now + _PAUSE_CHUNKS
+            elif not self._bangs or now - self._bangs[-1] >= _ECHO_CHUNKS:
+                self._bangs.append(now)
+                self._looks.append(now + _AFTER_CHUNKS)
+        self._bangs = [bang for bang in self._bangs if now - bang <= _NEXT_CHUNKS]
+
+        if not self._looks or now < self._looks[0]:
+            return False
+        self._looks.pop(0)
+        if self._sounds_like_clap():
+            self._clap_at = now
+        # Of two claps, often only one is recognized.
+        if self._clap_at is None or now - self._clap_at > _NEXT_CHUNKS:
+            return False
+        if self._twice and len(self._bangs) < 2:
+            return False
+        self._clap_at = None
+        self._bangs, self._looks = [], []
+        self._quiet_until = now + _PAUSE_CHUNKS
+        return True
+
+    def _sounds_like_clap(self) -> bool:
+        np = self._np
+        window = np.concatenate(self._sound)[-_WINDOW:]
+        loudest = float(np.abs(window).max())
+        gain = max(_MODEL_PEAK / max(loudest, 1e-6), 1.0)
+        scores = self._classify(window * gain)
+        found = is_clap(scores)
+        kind = max(scores, key=scores.__getitem__, default="nothing")
+        self._report(f"{'Clap' if found else 'No clap'}: {kind}, level {loudest:.2f}")
+        return found
 
 
-def classifier(model: bytes) -> Callable[[Any], Mapping[str, float]]:
+def classifier(
+    model: Callable[[], bytes],
+) -> Callable[[Any], Mapping[str, float]]:
     """Return a function that scores every kind of sound the model knows."""
     from mediapipe.tasks.python import BaseOptions, audio
     from mediapipe.tasks.python.components.containers import AudioData
 
     options = audio.AudioClassifierOptions(
-        base_options=BaseOptions(model_asset_buffer=model)
+        base_options=BaseOptions(model_asset_buffer=model())
     )
     model_runner = audio.AudioClassifier.create_from_options(options)
 
@@ -112,7 +153,7 @@ def classifier(model: bytes) -> Callable[[Any], Mapping[str, float]]:
 class ClapListener:
     """Listen on the default microphone while the camera is on."""
 
-    def __init__(self, model: bytes) -> None:
+    def __init__(self, model: Callable[[], bytes]) -> None:
         import sounddevice as sd
 
         self._detector = ClapDetector(classifier(model))
@@ -128,28 +169,70 @@ class ClapListener:
 
     def clapped(self) -> bool:
         """Return whether there was a clap since the last call."""
-        import numpy as np
-
         found = False
         while True:
             try:
                 data = self._chunks.get_nowait()
             except queue.Empty:
                 return found
-            chunk = np.frombuffer(data, dtype="<i2").astype("float32") / 32768
-            found |= self._detector.feed(chunk)
+            found |= self._detector.feed(_samples(data))
 
     def close(self) -> None:
         self._stream.close()
 
 
+def claps_in(
+    pcm: bytes, model: Callable[[], bytes], report: Callable[[str], None]
+) -> bool:
+    """Return whether a recording (16 kHz, mono, 16-bit) has two claps."""
+    detector = ClapDetector(classifier(model), twice=True, report=report)
+    samples, found = _samples(pcm), False
+    for start in range(0, len(samples) - _CHUNK + 1, _CHUNK):
+        found |= detector.feed(samples[start : start + _CHUNK])
+    return found
+
+
+def _samples(data: bytes) -> Any:
+    import numpy as np
+
+    return np.frombuffer(data, dtype="<i2").astype("float32") / 32768
+
+
+def watch(
+    model: Callable[[], bytes],
+    on_clap: Callable[[], None],
+) -> None:
+    """Call *on_clap* for two claps while the assistant's microphone is open.
+
+    It shares that microphone, so it does not hear the assistant's own replies.
+    It never returns, unless recognizing sounds is not possible.
+    """
+    from openjarvis.speech import voice_io
+
+    try:
+        detector = ClapDetector(classifier(model), twice=True)
+    except Exception:  # an optional package, or no network the first time
+        logger.warning("Cannot listen for claps", exc_info=True)
+        return
+    chunks: queue.Queue[bytes] = queue.Queue()
+    voice_io.Microphone.on_audio = staticmethod(chunks.put)
+    while True:
+        samples = _samples(chunks.get())
+        try:
+            for start in range(0, len(samples) - _CHUNK + 1, _CHUNK):
+                if detector.feed(samples[start : start + _CHUNK]):
+                    on_clap()
+        except Exception:
+            logger.warning("Could not react to a clap", exc_info=True)
+
+
 def listen(model: Callable[[], bytes]) -> Optional[ClapListener]:
     """Start listening for claps; None if that is not possible."""
     try:
-        return ClapListener(model())
+        return ClapListener(model)
     except Exception:  # the camera is useful without it
         logger.warning("Cannot listen for claps", exc_info=True)
         return None
 
 
-__all__ = ["ClapDetector", "ClapListener", "is_clap", "listen"]
+__all__ = ["ClapDetector", "ClapListener", "claps_in", "is_clap", "listen", "watch"]

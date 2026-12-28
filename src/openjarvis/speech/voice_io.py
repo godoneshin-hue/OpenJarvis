@@ -149,7 +149,11 @@ class Microphone:
     *silence_threshold* is the most that is needed to count as speech. In a quiet
     room less is enough, and with *detect_speech* (see :func:`speech_detector`)
     a room that is louder than that does not count as speech itself.
+
+    *on_audio* of the class also gets everything any microphone records.
     """
+
+    on_audio: Callable[[bytes], None] = staticmethod(lambda data: None)
 
     def __init__(
         self,
@@ -181,13 +185,18 @@ class Microphone:
             channels=_CHANNELS,
             dtype="int16",
             blocksize=_CHUNK,
-            callback=lambda data, *_: self._chunks.put(bytes(data)),
+            callback=self._received,
         )
         self._stream.start()
         return self
 
     def __exit__(self, *exc_info) -> None:
         self._stream.close()
+
+    def _received(self, data, *_) -> None:
+        chunk = bytes(data)
+        self._chunks.put(chunk)
+        self.on_audio(chunk)
 
     @property
     def threshold(self) -> float:

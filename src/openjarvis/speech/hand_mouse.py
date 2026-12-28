@@ -181,6 +181,13 @@ def _model() -> bytes:
     return _downloaded(_MODEL_FILE, _MODEL_URL, _MODEL_SHA256)
 
 
+def sound_model() -> bytes:
+    """Return the model that recognizes claps."""
+    from openjarvis.speech import clap
+
+    return _downloaded(clap.MODEL_FILE, clap.MODEL_URL, clap.MODEL_SHA256)
+
+
 def _screen_size() -> tuple[int, int]:
     import win32api
 
@@ -359,11 +366,11 @@ class _View:
         cv2.imshow(_WINDOW, fitted)
 
 
-def run(parent: Optional[int] = None) -> None:
+def run(parent: Optional[int] = None, *, full: bool = False) -> None:
     """Follow the hand until the window is closed or no hand is seen for a while.
 
-    A clap switches between a small window and the whole screen. It also ends with
-    the process *parent*, so the camera is never left on.
+    A clap switches between a small window and the whole screen; *full* starts with
+    the latter. It also ends with the process *parent*, so the camera is never left on.
     """
     import cv2
     import mediapipe
@@ -385,9 +392,7 @@ def run(parent: Optional[int] = None) -> None:
     claps = None
     camera = _open_camera()
     try:
-        claps = clap.listen(
-            lambda: _downloaded(clap.MODEL_FILE, clap.MODEL_URL, clap.MODEL_SHA256)
-        )
+        claps = clap.listen(sound_model)
         with vision.HandLandmarker.create_from_options(options) as landmarker:
             view = _View((width, height))
             started = last_hand = last_picture = time.monotonic()
@@ -451,7 +456,8 @@ def run(parent: Optional[int] = None) -> None:
                     if now - last_hand > _NO_HAND_SECONDS:
                         return
                 view.show(picture)
-                if claps is not None and claps.clapped():
+                clapped = claps is not None and claps.clapped()
+                if clapped or (full and pictures == 1):
                     view.toggle(picture)
                 if cv2.waitKey(1) & 0xFF == _ESC:
                     return
@@ -464,17 +470,19 @@ def run(parent: Optional[int] = None) -> None:
         cv2.destroyAllWindows()
 
 
-def command(parent: int) -> list[str]:
+def command(parent: int, *, full: bool = False) -> list[str]:
     """Return the command that runs this in a process of its own."""
-    return [sys.executable, "-m", __name__, "--parent", str(parent)]
+    options = ["--parent", str(parent), *(["--full"] if full else [])]
+    return [sys.executable, "-m", __name__, *options]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parent", type=int)
-    parent = parser.parse_args().parent
+    parser.add_argument("--full", action="store_true")
+    arguments = parser.parse_args()
     try:
-        run(parent)
+        run(arguments.parent, full=arguments.full)
     except Exception as exc:
         logger.exception("Hand tracking ended")
         reason = str(exc)
@@ -503,4 +511,5 @@ __all__ = [
     "leading_hand",
     "root_class_at",
     "run",
+    "sound_model",
 ]

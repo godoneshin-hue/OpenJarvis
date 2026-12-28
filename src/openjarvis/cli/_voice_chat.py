@@ -182,19 +182,30 @@ class VoiceSession:
         """Ring and say *text* a few times, until *stop* is set."""
         from openjarvis.speech.voice_io import play_alarm
 
-        speech = None
-        try:
-            backend = self.get_tts_backend()
-            if backend is not None:
-                speech = self._synthesize(
-                    backend, text, self.synth_kwargs_for(backend)
-                ).audio
-        except Exception:
-            logger.warning("Could not speak the alarm", exc_info=True)
+        speech = self._alarm_speech(text)
         for _ in range(_ALARM_REPEATS):
             play_alarm(speech)
             if stop.wait(1):
                 return
+
+    def announce(self, text: str) -> None:
+        """Say *text* once without being asked, after two short tones."""
+        from openjarvis.speech.character_window import bring_to_front
+        from openjarvis.speech.voice_io import play_alarm
+
+        speech = self._alarm_speech(text)
+        bring_to_front()
+        play_alarm(speech, beeps=2)
+
+    def _alarm_speech(self, text: str) -> bytes | None:
+        try:
+            backend = self.get_tts_backend()
+            if backend is not None:
+                kwargs = self.synth_kwargs_for(backend)
+                return self._synthesize(backend, text, kwargs).audio
+        except Exception:
+            logger.warning("Could not speak the alarm", exc_info=True)
+        return None
 
     def get_stt_backend(self) -> Any:
         """Resolve and health-check STT once, then reuse the loaded backend."""

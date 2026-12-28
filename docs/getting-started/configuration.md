@@ -1210,8 +1210,12 @@ closed. Say `computer`, wait for the tone, and speak, or say it in one go:
 with what it hears, and neither shows nor saves it. It replies in the language you used. As long as the
 terminal is open, it shows the conversation; `jarvis listen watch` shows it again
 later. Change the word with `--wake-word`. Use `jarvis listen status` and
-`jarvis listen stop` to check on it and to release the microphone. It does not
-start by itself after a reboot.
+`jarvis listen stop` to check on it and to release the microphone.
+
+On Windows, `jarvis listen autostart` starts it whenever you sign in, with the options
+of the last `jarvis listen start`, and puts an icon that does the same on the desktop.
+It needs no administrator rights. Name the icon with `--name`, and remove both with
+`jarvis listen autostart --off`. If it cannot start, a window shows why.
 
 Replies come from the local Ollama model. For faster ones from a cloud model, set
 its API key and pass both options, for example `--engine cloud --model
@@ -1221,9 +1225,17 @@ transcribed requests, the conversation, and remembered facts are then sent to th
 provider; audio is not.
 
 `jarvis listen start` lets the assistant search the web, open apps and websites,
-play YouTube, control sound, set alarms, draft emails, write notes, and send KakaoTalk
-messages. It reads each KakaoTalk message aloud and sends it only after a spoken yes. Choose others with `--tools`, or `--tools none` for
+play YouTube, control sound, set alarms, remember your plan, draft emails, write notes,
+and send KakaoTalk messages. It reads each KakaoTalk message aloud and sends it only after a spoken yes. Choose others with `--tools`, or `--tools none` for
 conversation only.
+
+Tell it what is planned: "computer, piano lesson every Friday at five", or "computer,
+math homework is due on Friday". While it is running, it says so 10 minutes before an
+event, or as long before as you asked for, and the evening before homework is due. It
+also reads dated lines of a timetable in `~/.openjarvis/MEMORY.md`, such as
+`- 3/2 Mon 15:10-16:40 English test`. What you tell it is saved in
+`~/.openjarvis/plan.json`. "Computer, study for 25 minutes, twice" also tells you when
+to take a break and when to go on.
 
 To hear a spoken answer instead of the tone, set `wake_reply = "Yes?"` in
 `[speech]`.

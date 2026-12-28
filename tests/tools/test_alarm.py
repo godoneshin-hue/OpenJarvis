@@ -59,3 +59,25 @@ def test_list_and_cancel(alarms):
     assert tool.execute(action="list").content == "No alarms."
     assert not tool.execute(action="set").success
     assert texts == []
+
+
+def test_study_rounds_with_breaks(alarms, monkeypatch):
+    said = []
+    alarm.set_announcer(said.append)
+    result = alarm.AlarmTool().execute(
+        action="study", minutes=25, rounds=2, language="ko"
+    )
+    assert result.success
+    planned = alarms.list()
+    assert [text for _, text in planned] == [
+        "25분 끝! 5분 쉬어요.",
+        "다시 시작해요. 25분이에요.",
+        "공부 끝! 수고했어요.",
+    ]
+    assert (planned[2][0] - planned[0][0]).total_seconds() == 30 * 60
+    alarms.add(datetime.now(), "now", once=True)
+    for _ in range(100):
+        if said:
+            break
+        threading.Event().wait(0.02)
+    assert said == ["now"]

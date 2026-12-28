@@ -380,9 +380,10 @@ def chat(
         # paying for it inside the first turn.
         voice_session.warm_up()
     if voice_session is not None:
-        from openjarvis.tools.alarm import set_ringer
+        from openjarvis.tools.alarm import set_announcer, set_ringer
 
         set_ringer(voice_session.ring_alarm)
+        set_announcer(voice_session.announce)
 
     # Print banner
     voice_hint = (
@@ -482,6 +483,15 @@ def chat(
         except Exception:
             logger.warning("Could not prepare the wake reply", exc_info=True)
         mark_ready()
+
+        from openjarvis.tools.planner import start_reminders
+
+        def remind(sentence: str) -> None:
+            console.print(f"[bold]Reminder:[/bold] {escape(sentence)}")
+            voice_session.announce(sentence)
+
+        spoken = (voice_session.get_stt_language() or "en").split(",")[0].strip()
+        start_reminders(remind, spoken)
 
     # Set when the user cut a reply off: listen again without key or wake word.
     interrupted = False

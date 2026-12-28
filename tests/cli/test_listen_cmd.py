@@ -31,6 +31,8 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(listen_cmd, "DEFAULT_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(listen_cmd, "_STATE_FILE", tmp_path / "listener.json")
     monkeypatch.setattr(listen_cmd, "_LOG_FILE", tmp_path / "listener.log")
+    monkeypatch.setattr(listen_cmd, "_OPTIONS_FILE", tmp_path / "options.json")
+    monkeypatch.setattr(listen_cmd, "_STARTING_FILE", tmp_path / "starting.json")
     return tmp_path / "listener.json"
 
 
@@ -66,6 +68,10 @@ def test_start_status_stop(state, monkeypatch):
             *("--agent", "orchestrator", "--tools", listen_cmd._DEFAULT_TOOLS),
         ]
         assert str(process.pid) in run(listen, ["status"]).output
+        assert listen_cmd.last_options() == [
+            *("--wake-word", "computer", "--engine", "ollama", "--num-gpu", "0")
+        ]
+        assert not listen_cmd._STARTING_FILE.exists()
         shown = []
         monkeypatch.setattr(listen_cmd, "_follow", lambda **kw: shown.append(kw))
         assert "Already listening" in run(listen, ["start"]).output
@@ -83,6 +89,44 @@ def test_start_reports_why_the_listener_exited(state, monkeypatch):
     result = CliRunner().invoke(listen, ["start"])
     assert result.exit_code == 1
     assert "no engine" in result.output
+
+
+def test_a_second_start_while_it_gets_ready_does_nothing(state, monkeypatch):
+    commands = _fake_listener(monkeypatch, READY, str(state))
+    this = psutil.Process()
+    listen_cmd._STARTING_FILE.write_text(
+        json.dumps({"pid": this.pid, "created": this.create_time()})
+    )
+    result = CliRunner().invoke(listen, ["start"])
+    assert "already getting ready" in result.output and not commands
+    assert "getting ready" in CliRunner().invoke(listen, ["stop"]).output
+
+
+def test_the_icon_starts_it_with_the_last_options(state, monkeypatch, tmp_path):
+    from openjarvis.cli import _autostart
+
+    commands = _fake_listener(monkeypatch, READY, str(state))
+    monkeypatch.setattr(_autostart, "_LOG_FILE", tmp_path / "autostart.log")
+    monkeypatch.setattr(sys, "stdout", None)  # as in pythonw.exe
+    monkeypatch.setattr(sys, "stderr", None)
+    real = sys.executable
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "pythonw.exe"))
+    listen_cmd._OPTIONS_FILE.write_text('["--engine", "cloud", "--model", "m"]')
+    popen = listen_cmd.subprocess.Popen
+    monkeypatch.setattr(
+        listen_cmd.subprocess,
+        "Popen",
+        lambda cmd, **kw: setattr(sys, "executable", real) or popen(cmd, **kw),
+    )
+    _autostart.main()
+    try:
+        assert commands[0][0] == str(tmp_path / "python.exe")
+        assert commands[0][commands[0].index("--engine") + 1] == "cloud"
+        assert commands[0][commands[0].index("--model") + 1] == "m"
+        _autostart.main()  # clicked again
+        assert len(commands) == 1
+    finally:
+        listen_cmd._running().kill()
 
 
 def test_stop_leaves_a_process_with_a_reused_pid_alone(state):
@@ -191,11 +235,12 @@ def test_start_picks_tools(state, monkeypatch, config, args, enabled, agent, exp
 
 
 def test_default_tools_exist():
-    from openjarvis.tools import alarm, calculator, desktop, kakaotalk, web_search
+    from openjarvis.tools import alarm, calculator, desktop, kakaotalk, planner
+    from openjarvis.tools import web_search as search
 
     defined = {
         cls.tool_id
-        for module in (alarm, calculator, desktop, kakaotalk, web_search)
+        for module in (alarm, calculator, desktop, kakaotalk, planner, search)
         for cls in vars(module).values()
         if isinstance(cls, type) and hasattr(cls, "tool_id")
     }

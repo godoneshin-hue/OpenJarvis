@@ -23,6 +23,8 @@ from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 
 _STATE_FILE = DEFAULT_CONFIG_DIR / "listener.json"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
+_OPTIONS_FILE = DEFAULT_CONFIG_DIR / "listener_options.json"
+_STARTING_FILE = DEFAULT_CONFIG_DIR / "listener_starting.json"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
 _DEFAULT_WAKE_WORD = "computer"
 _GEMINI_VARIABLE = "GEMINI_API_KEY"
@@ -31,7 +33,7 @@ _GEMINI_KEY = re.compile(r"(?:AQ\.|AIza)[\w.\-]{20,}")
 _START_TIMEOUT_SECONDS = 300
 # None of these runs a command or deletes anything. Sending a message asks first.
 _DEFAULT_TOOLS = (
-    "web_search,open_app,open_website,play_youtube,media_control,alarm,"
+    "web_search,open_app,open_website,play_youtube,media_control,alarm,planner,"
     "send_kakaotalk,draft_email,write_note,calculator"
 )
 
@@ -47,10 +49,24 @@ def mark_ready() -> None:
     )
 
 
-def _running() -> psutil.Process | None:
-    """Return the registered listener if that exact process is still alive."""
+def last_options() -> list[str]:
+    """Return the options of the last ``jarvis listen start`` that worked."""
     try:
-        state = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
+        options = json.loads(_OPTIONS_FILE.read_text(encoding="utf-8"))
+        return [str(option) for option in options]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _running() -> psutil.Process | None:
+    """Return the background listener if it is ready."""
+    return _registered(_STATE_FILE)
+
+
+def _registered(file: Path) -> psutil.Process | None:
+    """Return the process registered in *file* if exactly that one is alive."""
+    try:
+        state = json.loads(file.read_text(encoding="utf-8"))
         process = psutil.Process(state["pid"])
         # A reused PID belongs to some other program, which must not be stopped.
         if abs(process.create_time() - state["created"]) < 1:
@@ -147,8 +163,16 @@ def start(
         console.print("[yellow]Already listening.[/yellow] Stop: jarvis listen stop")
         _follow(from_start=True)
         return
+    # Loading takes a while, in which its icon may be clicked again.
+    if _registered(_STARTING_FILE) is not None:
+        console.print("[yellow]It is already getting ready.[/yellow]")
+        return
 
-    cmd = [sys.executable, "-m", "openjarvis.cli", "chat"]
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe":
+        # Without a console, each program the listener starts would open its own.
+        python = python.with_name("python.exe")
+    cmd = [str(python), "-m", "openjarvis.cli", "chat"]
     cmd += ["--wake-word", wake_word, "--engine", engine, "--skip-runtime-panel"]
     for flag, value in (
         ("--model", model),
@@ -185,6 +209,10 @@ def start(
 
     DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     _STATE_FILE.unlink(missing_ok=True)
+    this = psutil.Process()
+    _STARTING_FILE.write_text(
+        json.dumps({"pid": this.pid, "created": this.create_time()}), encoding="utf-8"
+    )
     with open(_LOG_FILE, "w", encoding="utf-8") as log:
         spawn_kwargs.update(
             stdin=subprocess.DEVNULL,
@@ -208,11 +236,23 @@ def start(
         if exited or time.monotonic() > deadline:
             if not exited:
                 process.terminate()
+            _STARTING_FILE.unlink(missing_ok=True)
             console.print("[red]Could not start listening.[/red]")
             tail = _LOG_FILE.read_text(encoding="utf-8", errors="replace")
             console.print(escape("\n".join(tail.splitlines()[-15:])))
             sys.exit(1)
         time.sleep(0.2)
+    _STARTING_FILE.unlink(missing_ok=True)
+    options = ["--wake-word", wake_word, "--engine", engine]
+    for flag, value in (
+        ("--model", model),
+        ("--num-ctx", num_ctx),
+        ("--num-gpu", num_gpu),
+        ("--tools", tools),
+    ):
+        if value is not None:
+            options += [flag, str(value)]
+    _OPTIONS_FILE.write_text(json.dumps(options), encoding="utf-8")
     console.print(
         f"[green]Listening.[/green] Say {escape(repr(wake_word))}. "
         "You can close this window. Stop: jarvis listen stop"
@@ -309,7 +349,10 @@ def stop() -> None:
     console = Console(stderr=True)
     process = _running()
     if process is None:
-        console.print("Not listening.")
+        if _registered(_STARTING_FILE) is not None:
+            console.print("It is still getting ready. Try again in a minute.")
+        else:
+            console.print("Not listening.")
         return
     process.terminate()
     try:
@@ -319,6 +362,37 @@ def stop() -> None:
     _STATE_FILE.unlink(missing_ok=True)
     character.restore()  # the stopped process had no chance to
     console.print("[green]Stopped listening.[/green]")
+
+
+@listen.command()
+@click.option("--off", is_flag=True, help="Remove the icon; do not start by itself.")
+@click.option("--name", default="OpenJarvis", show_default=True, help="Of the icon.")
+def autostart(off: bool, name: str) -> None:
+    """Start listening when you sign in, and by an icon on the desktop (Windows).
+
+    It uses the options of the last `jarvis listen start`.
+    """
+    from openjarvis.cli import _autostart
+
+    if sys.platform != "win32":
+        raise click.ClickException("This only works on Windows.")
+    if off:
+        removed = _autostart.remove()
+        click.echo("It no longer starts by itself." if removed else "It was not on.")
+        return
+    if not last_options():
+        raise click.ClickException("Start it once first: jarvis listen start")
+    name = " ".join(re.sub(r"[^\w \-]+", " ", name).split())[:40]
+    if not name:
+        raise click.ClickException("Choose a name with letters.")
+    try:
+        _autostart.install(name)
+    except Exception as exc:
+        raise click.ClickException(f"Could not make the icon: {exc}") from exc
+    click.echo(
+        f"Done. It starts when you sign in to Windows, and the icon {name!r} on the "
+        "desktop starts it, too. To undo: jarvis listen autostart --off"
+    )
 
 
 @listen.command()

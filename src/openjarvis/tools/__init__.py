@@ -52,6 +52,7 @@ _BUILTIN_TOOL_MODULES = (
     "proactive_tools",
     "desktop",
     "alarm",
+    "planner",
     "kakaotalk",
 )
 

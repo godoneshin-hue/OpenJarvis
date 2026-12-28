@@ -197,6 +197,7 @@ All built-in tools are registered via `@ToolRegistry.register()` and are availab
 | **Desktop** | `draft_email` | Open a filled-in Gmail message for the user to send |
 | **Desktop** | `send_kakaotalk` | Send a KakaoTalk message through the PC app, after confirmation (Windows) |
 | **Desktop** | `alarm` | Alarms and timers that ring while the assistant runs |
+| **Desktop** | `planner` | Events and homework, with spoken reminders while the assistant runs |
 | **Desktop** | `media_control` | Volume, play/pause and track keys (Windows) |
 | **Desktop** | `write_note` | Save text as a new file in `~/OpenJarvis Notes` and open it |
 | **HTTP** | `http_request` | Make HTTP requests with SSRF protection |

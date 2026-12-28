@@ -236,6 +236,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "agent_kill": [Capability.SYSTEM_ADMIN],
     "agent_list": [Capability.SYSTEM_ADMIN],
     "alarm": [Capability.SCHEDULE_CREATE],
+    "planner": [Capability.SCHEDULE_CREATE],
     "agent_send": [Capability.SYSTEM_ADMIN],
     "agent_spawn": [Capability.SYSTEM_ADMIN],
     "apply_patch": [Capability.FILE_WRITE],

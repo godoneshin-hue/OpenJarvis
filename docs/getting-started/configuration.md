@@ -1243,6 +1243,10 @@ Esc, or a minute without a hand turns the camera off. Pictures are not saved or 
 This needs `uv sync --inexact --extra hand` once; `jarvis listen hand` does the same
 without the character.
 
+In a noisy room, voices are told apart from fans and music. When others are talking,
+say only the wake word first and wait for the answer: what is said after it in the
+same breath is ignored unless the wake word came first.
+
 If it does not react, run `jarvis listen test` to see what the microphone picks up
 and how each "computer" is understood. A longer wake word is recognized more reliably.
 

@@ -438,6 +438,7 @@ def read_wake_input(
 ) -> str | object:
     """Wait hands-free for *wake_word* and return the request spoken after it."""
     from openjarvis.speech import character
+    from openjarvis.speech.voice_io import speech_detector
     from openjarvis.speech.wake_word import wait_for_request
 
     backend = session.get_stt_backend()
@@ -482,11 +483,13 @@ def read_wake_input(
                 on_request=session.acknowledge_request,
                 ask_again=ask_again,
                 report=lambda message: console.print(f"[dim]{message}[/dim]"),
+                detect_speech=speech_detector(),
             )
         except KeyboardInterrupt:
             return VOICE_EXIT
         except Exception as exc:
             # A headset being unplugged must not end a background listener.
+            character.show("confused")
             console.print(
                 f"[red]Voice input error: {_terminal_safe_text(exc)}. Retrying…[/red]"
             )
@@ -508,7 +511,7 @@ def _is_yes(answer: str) -> bool:
 def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool:
     """Ask *question* aloud; return True only for a clear spoken yes."""
     from openjarvis.speech import character
-    from openjarvis.speech.voice_io import Microphone
+    from openjarvis.speech.voice_io import Microphone, speech_detector
     from openjarvis.speech.windows_tts import detect_language
 
     hint = {
@@ -523,7 +526,7 @@ def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool
             speak(prompt, console, session)
             character.show("listening")
             # Opened after speaking, so it does not hear the question.
-            with Microphone() as mic:
+            with Microphone(detect_speech=speech_detector()) as mic:
                 heard = mic.utterance(
                     silence_seconds=_CONFIRM_SILENCE_SECONDS,
                     start_timeout=_CONFIRM_START_SECONDS,

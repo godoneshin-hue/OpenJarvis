@@ -431,7 +431,7 @@ def test(wake_word: str) -> None:
     import sounddevice as sd
 
     from openjarvis.cli._voice_chat import VoiceSession, transcribe_wake_word
-    from openjarvis.speech.voice_io import Microphone
+    from openjarvis.speech.voice_io import Microphone, speech_detector
     from openjarvis.speech.wake_word import _WAKE_SILENCE_SECONDS, match_wake_word
 
     process = _running()
@@ -450,7 +450,7 @@ def test(wake_word: str) -> None:
 
     try:
         click.echo(f"2. Microphone: {sd.query_devices(kind='input')['name']}")
-        with Microphone() as mic:
+        with Microphone(detect_speech=speech_detector()) as mic:
             click.echo("   Stay quiet for 2 seconds…")
             _, quiet = mic.record(2)
             noise = sorted(quiet)[len(quiet) // 2]
@@ -458,6 +458,11 @@ def test(wake_word: str) -> None:
                 f"3. Background noise: {noise:.0f}. "
                 f"A voice must be louder than {mic.threshold:.0f}."
             )
+            if max(quiet) < 1:
+                click.echo(
+                    "   It sends only silence: it is muted, or Windows blocks it "
+                    "(Settings > Privacy & security > Microphone)."
+                )
             click.echo(f"4. Say {wake_word!r} each time you are asked, five times.")
             for number in range(1, 6):
                 click.echo(f"   {number}) say it now")
@@ -469,7 +474,8 @@ def test(wake_word: str) -> None:
                     continue
                 hinted = transcribe_wake_word(backend, heard, wake_word)
                 plain = backend.transcribe(heard, format="wav", language="en").text
-                verdict = "NO" if match_wake_word(hinted, wake_word) is None else "OK"
+                called = match_wake_word(hinted, wake_word, anywhere=mic.busy)
+                verdict = "NO" if called is None else "OK"
                 click.echo(
                     f"      {verdict}: {hinted!r}  plain: {plain.strip()!r}  "
                     f"{len(heard) / 32000:.1f}s"

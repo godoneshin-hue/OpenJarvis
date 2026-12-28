@@ -21,6 +21,9 @@ _SPELLINGS = {
     ),
 }
 _WAKE_SILENCE_SECONDS = 0.6
+# With other people talking there may be no pause, so look at pieces of this length.
+_WAKE_MAX_SECONDS = 6.0
+_QUIET_WAKE_MAX_SECONDS = 30.0
 # A clip this short (pre-roll and trailing silence included) may be a lone word.
 _LONE_WORD_WAV_BYTES = 3 * 32000
 _ROOM_FOR_MORE_WAV_BYTES = 2 * 32000
@@ -29,13 +32,23 @@ _REQUEST_SILENCE_SECONDS = 0.9
 _REPEATED_WAKE_WAV_BYTES = int(2.0 * 32000)
 _REQUEST_START_SECONDS = 10.0
 _REQUEST_MAX_SECONDS = 20.0
+_NOISY_REQUEST_MAX_SECONDS = 12.0
 
 
-def match_wake_word(text: str, wake_word: str) -> Optional[str]:
-    """Return what follows *wake_word* at the start of *text*, else ``None``."""
+def match_wake_word(
+    text: str, wake_word: str, *, anywhere: bool = False
+) -> Optional[str]:
+    """Return what follows *wake_word* at the start of *text*, else ``None``.
+
+    With *anywhere*, other words may come first, as when others are talking. What
+    follows is then dropped (``""``): it may be their conversation, not a request.
+    """
     word = wake_word.strip().lower()
     spellings = "|".join(re.escape(s) for s in _SPELLINGS.get(word, (word,)))
     match = re.match(rf"\W*(?:(?:{spellings})(?!\w)\W*)+", text, re.IGNORECASE)
+    if match is None and anywhere:
+        pattern = rf"(?<!\w)(?:{spellings})(?!\w)"
+        return "" if re.search(pattern, text, re.IGNORECASE) else None
     return text[match.end() :].strip() if match else None
 
 
@@ -50,6 +63,7 @@ def wait_for_request(
     on_request: Callable[[], None] = lambda: None,
     ask_again: Optional[Callable[[], None]] = None,
     report: Callable[[str], None] = lambda message: None,
+    detect_speech: Optional[Callable[[bytes], float]] = None,
 ) -> str:
     """Block until the wake word and a request are heard; return the request.
 
@@ -64,26 +78,34 @@ def wait_for_request(
 
     *ask_again* tells the user that the request was not understood; it is then
     listened for once more. *report* gets progress messages for a log.
+    *detect_speech* tells voices from other sound; see :class:`Microphone`.
 
     With *awake* the first request needs no wake word. Speech without the wake
     word is discarded.
     """
     missed = False
-    with Microphone() as mic:
+    with Microphone(detect_speech=detect_speech) as mic:
         while True:
             if not awake:
                 missed = False
                 on_sleep()
-                heard = mic.utterance(silence_seconds=_WAKE_SILENCE_SECONDS)
+                mic.catch_up()
+                heard = mic.utterance(
+                    silence_seconds=_WAKE_SILENCE_SECONDS,
+                    max_seconds=(
+                        _WAKE_MAX_SECONDS if mic.busy else _QUIET_WAKE_MAX_SECONDS
+                    ),
+                )
                 assert heard is not None  # only a start_timeout returns None
                 maybe_lone = len(heard) <= _LONE_WORD_WAV_BYTES
-                request = match_wake_word(transcribe(heard, maybe_lone), wake_word)
+                text = transcribe(heard, maybe_lone)
+                request = match_wake_word(text, wake_word, anywhere=mic.busy)
                 has_more = maybe_lone and len(heard) > _ROOM_FOR_MORE_WAV_BYTES
                 if (request and maybe_lone) or (request is None and has_more):
                     # The hint is right about a lone word, not about what follows
                     # it, and misses the word before a request in Korean.
                     text = transcribe(heard, False)
-                    plain = match_wake_word(text, wake_word)
+                    plain = match_wake_word(text, wake_word, anywhere=mic.busy)
                     request = plain or ("" if request else plain)
                 if request is None:
                     continue
@@ -98,7 +120,9 @@ def wait_for_request(
             heard = mic.utterance(
                 silence_seconds=_REQUEST_SILENCE_SECONDS,
                 start_timeout=_REQUEST_START_SECONDS,
-                max_seconds=_REQUEST_MAX_SECONDS,
+                max_seconds=(
+                    _NOISY_REQUEST_MAX_SECONDS if mic.busy else _REQUEST_MAX_SECONDS
+                ),
             )
             if heard is None:
                 report(f"Heard nothing (loudest: {mic.loudest:.0f}).")

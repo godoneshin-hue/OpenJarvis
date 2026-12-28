@@ -106,6 +106,10 @@ def test_microphone_check_reports_levels_and_only_log_errors(state, monkeypatch)
     class Mic:
         threshold = 120.0
         loudest = 80.0
+        busy = False
+
+        def __init__(self, **kwargs):
+            return None
 
         def __enter__(self):
             return self

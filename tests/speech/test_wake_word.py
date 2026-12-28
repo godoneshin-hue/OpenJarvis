@@ -55,7 +55,8 @@ def test_match_custom_wake_word():
 class _Mic:
     """Microphone whose utterances are already text."""
 
-    def __init__(self, heard):
+    def __init__(self, heard, busy=False):
+        self.busy = busy
         self.heard = iter(heard)
         self.cleared = 0
         self.loudest = 0.0
@@ -72,6 +73,9 @@ class _Mic:
     def clear(self):
         self.cleared += 1
 
+    def catch_up(self):
+        return None
+
 
 @pytest.fixture
 def chime(monkeypatch):
@@ -81,7 +85,7 @@ def chime(monkeypatch):
 
 
 def _listen(monkeypatch, mic, **kwargs):
-    monkeypatch.setattr(wake_word, "Microphone", lambda: mic)
+    monkeypatch.setattr(wake_word, "Microphone", lambda **_: mic)
     return wait_for_request(lambda audio, expect_wake_word: audio, "hey", **kwargs)
 
 
@@ -116,7 +120,7 @@ def _scripted(monkeypatch, clips, answers):
         seen.append(expect_wake_word)
         return answers[audio, expect_wake_word]
 
-    monkeypatch.setattr(wake_word, "Microphone", lambda: _Mic(clips))
+    monkeypatch.setattr(wake_word, "Microphone", lambda **_: _Mic(clips))
     return wait_for_request(transcribe, "hey"), seen
 
 
@@ -396,7 +400,7 @@ def test_confirm_by_voice(monkeypatch, answers, confirmed, asked):
     heard = iter(answers)
     mic = MagicMock()
     mic.__enter__.return_value.utterance.side_effect = lambda **k: next(heard)
-    monkeypatch.setattr("openjarvis.speech.voice_io.Microphone", lambda: mic)
+    monkeypatch.setattr("openjarvis.speech.voice_io.Microphone", lambda **_: mic)
     speak = Mock(return_value=False)
     monkeypatch.setattr(_voice_chat, "speak", speak)
     session = MagicMock()
@@ -464,7 +468,7 @@ def test_all_kanji_is_japanese_for_someone_who_speaks_japanese():
 def test_short_korean_request_missed_by_the_hint_is_heard(monkeypatch, chime):
     clip = b"k" * 80000
     answers = {(clip, True): "Come to talk", (clip, False): "컴퓨터, 오늘 날씨 어때"}
-    monkeypatch.setattr(wake_word, "Microphone", lambda: _Mic([clip]))
+    monkeypatch.setattr(wake_word, "Microphone", lambda **_: _Mic([clip]))
     text = wait_for_request(lambda audio, hint: answers[audio, hint], "computer")
     assert text == "오늘 날씨 어때"
 
@@ -518,3 +522,79 @@ def test_breathing_after_a_normal_voice_does_not_delay_the_end():
     for chunk in _sound(19, 1) + _sound(2000, 1) + _sound(400, 5):
         mic._chunks.put(chunk)
     assert len(mic.utterance(silence_seconds=0.6)) / 32000 < 2.3
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("네. 안녕. 컴퓨터. 네. 네.", ""),
+        ("I told you. Computer! Yes", ""),
+        ("컴퓨터 오늘 날씨 어때", "오늘 날씨 어때"),
+        ("내 컴퓨터가 고장났어", None),
+        ("안녕 안녕", None),
+    ],
+)
+def test_wake_word_between_the_words_of_others(text, found):
+    assert match_wake_word(text, "computer", anywhere=True) == found
+
+
+def test_talk_of_others_is_never_taken_as_the_request(monkeypatch, chime):
+    heard = ["we said hey to my secret friend", "몇 시야?"]
+    assert _listen(monkeypatch, _Mic(heard, busy=True)) == "몇 시야?"
+    chime.assert_called_once()
+    # Without such sound the word has to come first.
+    assert _listen(monkeypatch, _Mic([*heard, "hey 안녕"])) == "안녕"
+
+
+def _is_wave(pcm):
+    """Stand-in for the speech detector: here speech is a sine, noise is not."""
+    last = np.frombuffer(pcm, dtype="<i2")[-1024:].astype(float)
+    return float(np.unique(np.abs(last)).size > 2)
+
+
+def _voice(level, seconds):
+    t = np.arange(int(seconds * 16000 / 1024) * 1024)
+    wave = (level * 1.414 * np.sin(t * 0.1)).astype("<i2").tobytes()
+    return [wave[i : i + 2048] for i in range(0, len(wave), 2048)]
+
+
+@pytest.mark.parametrize("noise", [700, 1500])
+def test_a_voice_is_cut_out_of_loud_noise(monkeypatch, noise):
+    monkeypatch.setattr(voice_io, "_MIC_DEAD_SECONDS", 0.01)
+    chunks = _sound(noise, 4) + _voice(noise * 3, 1) + _sound(noise, 4)
+    without = voice_io.Microphone()
+    mic = voice_io.Microphone(detect_speech=_is_wave)
+    for chunk in chunks:
+        without._chunks.put(chunk)
+        mic._chunks.put(chunk)
+    assert 1.5 < len(mic.utterance(silence_seconds=0.6)) / 32000 < 2.7
+    assert mic.noisy and mic.busy
+    # Loudness alone takes the noise for a voice that never ends.
+    with pytest.raises(RuntimeError):
+        without.utterance(silence_seconds=0.6)
+        without.utterance(silence_seconds=0.6)
+
+
+def test_a_cut_does_not_lose_the_word_in_the_middle(monkeypatch):
+    monkeypatch.setattr(voice_io, "_MIC_DEAD_SECONDS", 0.01)
+    mic = voice_io.Microphone(detect_speech=_is_wave)
+    chunks = _voice(2000, 10)
+    for chunk in chunks:
+        mic._chunks.put(chunk)
+    first = mic.utterance(silence_seconds=0.6, max_seconds=6)
+    assert 5.9 < len(first) / 32000 < 6.1
+    left = len(chunks) - mic._chunks.qsize()
+    assert mic._carry == chunks[left - voice_io._CARRY_CHUNKS : left]
+
+
+def test_old_audio_is_dropped_when_too_slow():
+    mic = voice_io.Microphone()
+    chunks = [bytes([i % 256, 0]) for i in range(voice_io._MAX_BACKLOG_CHUNKS + 1)]
+    for chunk in chunks[:-1]:
+        mic._chunks.put(chunk)
+    mic.catch_up()
+    assert mic._chunks.qsize() == voice_io._MAX_BACKLOG_CHUNKS
+    mic._chunks.put(chunks[-1])
+    mic.catch_up()
+    assert mic._chunks.qsize() == voice_io._MAX_BACKLOG_CHUNKS // 3
+    assert list(mic._chunks.queue)[-1] == chunks[-1]

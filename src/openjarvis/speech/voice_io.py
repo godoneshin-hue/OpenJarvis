@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import io
+import logging
 import queue
 import threading
 import wave
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
+
+logger = logging.getLogger(__name__)
 
 _SAMPLE_RATE = 16000
 _CHANNELS = 1
@@ -30,6 +34,14 @@ _LOWEST_THRESHOLD = 100
 _NOISE_CHUNKS = 94  # ~6 s, long enough to include pauses between words
 _NOISE_MIN_CHUNKS = 8
 _NOISE_QUANTILE = 0.2
+# Above steady noise, a voice only has to stand out this much to start or go on.
+_START_OVER_NOISE = 1.5
+_GO_ON_OVER_NOISE = 1.3
+_NOISY_QUIET_SHARE = 0.35  # like _QUIET_SHARE: others talking are further away
+_SPEECH_CHUNKS = 8  # ~0.5 s, what the speech detector looks at
+_SPEECH_PROBABILITY = 0.5
+_CARRY_CHUNKS = 16  # ~1 s repeated after a cut, which may be in the middle of a word
+_MAX_BACKLOG_CHUNKS = 234  # ~15 s
 _LOUD_PEAK = 16000  # softer recordings are amplified to this
 _MAX_GAIN = 20
 _MIC_DEAD_SECONDS = 5.0  # an open microphone delivers audio continuously
@@ -44,6 +56,33 @@ def _rms(data: bytes) -> float:
         return 0.0
     shorts = struct.unpack(f"{n}h", data[: n * 2])
     return (sum(s * s for s in shorts) / n) ** 0.5
+
+
+@lru_cache(maxsize=1)
+def speech_detector() -> Optional[Callable[[bytes], float]]:
+    """Return a function that rates how likely PCM audio ends in speech.
+
+    It tells a voice from a fan, music, or typing, and runs on this computer.
+    None if it is not installed.
+    """
+    try:
+        import numpy as np
+        from faster_whisper.vad import get_vad_model
+
+        model = get_vad_model()
+        frame = 512
+
+        def rate(pcm: bytes) -> float:
+            samples = np.frombuffer(_amplified(pcm), dtype="<i2")
+            samples = samples[len(samples) % frame :].astype("float32") / 32768
+            # The first moments are only context for the last ones.
+            return float(np.max(model(samples).reshape(-1)[-4:]))
+
+        rate(bytes(2 * frame * 4))
+        return rate
+    except Exception:  # an optional package; its internals may change
+        logger.warning("No speech detection; using loudness only", exc_info=True)
+        return None
 
 
 def record_until_silence(
@@ -108,12 +147,22 @@ class Microphone:
     busy transcribing is not lost.
 
     *silence_threshold* is the most that is needed to count as speech. In a quiet
-    room less is enough.
+    room less is enough, and with *detect_speech* (see :func:`speech_detector`)
+    a room that is louder than that does not count as speech itself.
     """
 
-    def __init__(self, *, silence_threshold: int = _SILENCE_THRESHOLD) -> None:
+    def __init__(
+        self,
+        *,
+        silence_threshold: int = _SILENCE_THRESHOLD,
+        detect_speech: Optional[Callable[[bytes], float]] = None,
+    ) -> None:
+        self._detect_speech = detect_speech
+        self._recent: deque[bytes] = deque(maxlen=_SPEECH_CHUNKS)
+        self._carry: list[bytes] = []
         self._highest_threshold = silence_threshold
         self._levels: deque[float] = deque(maxlen=_NOISE_CHUNKS)
+        self._noises: deque[float] = deque(maxlen=_NOISE_CHUNKS)  # without voices
         self._chunks: queue.Queue[bytes] = queue.Queue()
         self._stream = None
         self.loudest = 0.0  # level reached during the last utterance() call
@@ -143,24 +192,64 @@ class Microphone:
     @property
     def threshold(self) -> float:
         """The level that currently counts as speech."""
-        if len(self._levels) < _NOISE_MIN_CHUNKS:
+        if len(self._noises) < _NOISE_MIN_CHUNKS:
             return self._highest_threshold
-        noise = sorted(self._levels)[int(len(self._levels) * _NOISE_QUANTILE)]
+        noise = self._noise()
         wanted = max(noise * _NOISE_FACTOR, _LOWEST_THRESHOLD)
-        return min(wanted, self._highest_threshold)
+        wanted = min(wanted, self._highest_threshold)
+        return max(wanted, noise * _START_OVER_NOISE) if self._detect_speech else wanted
+
+    @property
+    def noisy(self) -> bool:
+        """Whether the background is too loud to hear soft voices."""
+        return self._noise() * _NOISE_FACTOR > self._highest_threshold
+
+    @property
+    def busy(self) -> bool:
+        """Whether there was sound most of the time, such as people talking."""
+        if len(self._levels) < _NOISE_MIN_CHUNKS:
+            return False
+        usual = sorted(self._levels)[len(self._levels) // 2]
+        return usual * _NOISE_FACTOR > self._highest_threshold
+
+    def _noise(self) -> float:
+        if len(self._noises) < _NOISE_MIN_CHUNKS:
+            return 0.0
+        return sorted(self._noises)[int(len(self._noises) * _NOISE_QUANTILE)]
 
     def _level(self, chunk: bytes) -> float:
         level = _rms(chunk)
         self._levels.append(level)
+        self._noises.append(level)
+        self._recent.append(chunk)
         return level
+
+    def _is_voice(self, level: float, floor: float) -> bool:
+        if level <= floor:
+            return False
+        if self._detect_speech is None:
+            return True
+        if self._detect_speech(b"".join(self._recent)) <= _SPEECH_PROBABILITY:
+            return False
+        self._noises.pop()  # added by _level(); a long sentence is not noise
+        return True
 
     def clear(self) -> None:
         """Drop audio that was captured but not used yet."""
+        self._carry = []
+        self._recent.clear()
         while True:
             try:
                 self._chunks.get_nowait()
             except queue.Empty:
                 return
+
+    def catch_up(self) -> None:
+        """Drop the oldest audio if the caller is too slow for constant talking."""
+        if self._chunks.qsize() > _MAX_BACKLOG_CHUNKS:
+            self._carry = []
+            while self._chunks.qsize() > _MAX_BACKLOG_CHUNKS // 3:
+                self._chunks.get_nowait()
 
     def record(self, seconds: float) -> tuple[bytes, list[float]]:
         """Record for a fixed time; return the WAV and the level of each chunk."""
@@ -177,7 +266,10 @@ class Microphone:
     ) -> Optional[bytes]:
         """Return the next utterance as WAV, or None if none starts in time."""
         per_second = _SAMPLE_RATE / _CHUNK
-        frames: deque[bytes] = deque(maxlen=_PRE_ROLL_CHUNKS)
+        # The detector notices a voice a little later than its first sound.
+        pre_roll = _PRE_ROLL_CHUNKS + (4 if self._detect_speech else 0)
+        frames: deque[bytes] = deque(self._carry, maxlen=pre_roll + len(self._carry))
+        self._carry = []
         waited = 0
         self.loudest = 0.0
         while True:
@@ -186,7 +278,7 @@ class Microphone:
             threshold = self.threshold  # before this chunk counts as noise
             level = self._level(chunk)
             self.loudest = max(self.loudest, level)
-            if level > threshold:
+            if self._is_voice(level, threshold):
                 break
             waited += 1
             if start_timeout is not None and waited >= start_timeout * per_second:
@@ -196,6 +288,7 @@ class Microphone:
         quiet = 0
         while quiet < silence_seconds * per_second:
             if len(speech) >= max_seconds * per_second:
+                self._carry = speech[-_CARRY_CHUNKS:]
                 break
             chunk = self._next_chunk()
             speech.append(chunk)
@@ -203,15 +296,16 @@ class Microphone:
             self.loudest = max(self.loudest, level)
             # Next to a voice, a fan or music that alone passes the threshold is
             # quiet. Otherwise the recording would not end with the sentence.
+            noisy = self._detect_speech is not None and self.noisy
             floor = max(
-                threshold,
-                self.loudest * _QUIET_SHARE,
+                self._noise() * _GO_ON_OVER_NOISE if noisy else threshold,
+                self.loudest * (_NOISY_QUIET_SHARE if noisy else _QUIET_SHARE),
                 min(
                     self.loudest * _QUIET_SHARE_BELOW_THRESHOLD,
                     self._highest_threshold,
                 ),
             )
-            quiet = 0 if level > floor else quiet + 1
+            quiet = 0 if self._is_voice(level, floor) else quiet + 1
         return _frames_to_wav([_amplified(b"".join(speech))], _SAMPLE_RATE)
 
     def _next_chunk(self) -> bytes:
@@ -372,4 +466,5 @@ __all__ = [
     "play_chime",
     "play_wav",
     "record_until_silence",
+    "speech_detector",
 ]

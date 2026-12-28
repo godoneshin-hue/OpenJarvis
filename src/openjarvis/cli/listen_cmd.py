@@ -343,6 +343,38 @@ def hand() -> None:
         raise click.ClickException(str(exc)) from exc
 
 
+@listen.command()
+@click.option("--seconds", default=20, show_default=True)
+def clap(seconds: int) -> None:
+    """Show how the microphone hears claps, to find out why they do nothing."""
+    import sounddevice as sd
+
+    from openjarvis.speech.clap import ClapListener
+    from openjarvis.speech.hand_mouse import sound_model
+
+    try:
+        click.echo(f"Microphone: {sd.query_devices(kind='input')['name']}")
+        listener = ClapListener(
+            sound_model, twice=True, report=lambda text: click.echo(f"   {text}")
+        )
+    except Exception as exc:
+        raise click.ClickException(f"Cannot listen for claps: {exc}") from exc
+    click.echo(f"Clap twice, wait 3 seconds, and repeat. This takes {seconds} seconds.")
+    try:
+        claps = 0
+        for second in range(1, seconds + 1):
+            time.sleep(1)
+            if listener.clapped():
+                claps += 1
+                click.echo("   OK: TWO CLAPS")
+            if second % 2 == 0:
+                click.echo(f"{second:3} s: loudest {listener.loudest:.3f}")
+                listener.loudest = 0.0
+        click.echo(f"Done. Two claps were heard {claps} times.")
+    finally:
+        listener.close()
+
+
 _PICTURE_TITLES = {
     "idle": "while it waits to be called",
     "listening": "when you call it and it listens",

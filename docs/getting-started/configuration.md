@@ -1237,7 +1237,7 @@ listening, or your own wallpaper, which comes back when listening stops.
 `jarvis listen pictures --off` removes them.
 
 A click on such a cutout turns the camera on, and another click turns it off. Two claps
-open it in full size. Your hand
+open it in full size; `jarvis listen clap` shows how the microphone hears them. Your hand
 then moves the mouse pointer: point with the index finger, and touch it with the thumb
 to click. A window shows the camera and the points of your hands. Clap to make it fill
 the screen, where a pinch does not click, and again to shrink it. Closing it, pressing

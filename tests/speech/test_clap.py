@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -32,7 +33,7 @@ _QUIET = [0.01] * 12
 def test_only_loud_and_sudden_sounds_are_looked_at():
     scores = {"Clapping": 0.9}
     assert _count([*_QUIET, 0.6, *_QUIET], scores) == (1, 1)
-    assert _count([*_QUIET, 0.03, *_QUIET], scores) == (0, 0)
+    assert _count([*[0.001] * 12, 0.009, *_QUIET], scores) == (0, 0)
     assert _count([0.3] * 5 + [0.6] + [0.3] * 12, scores)[1] == 1  # only the start
 
 
@@ -115,3 +116,35 @@ def test_two_claps_open_the_camera_only_when_it_is_off(monkeypatch):
     monkeypatch.setattr(character, "_camera", None)
     character._open_camera_large()
     assert opened == [{"full": True}]
+
+
+@pytest.mark.parametrize(
+    ("second", "gap", "scores", "expected"),
+    [
+        (0.5, 12, {"Silence": 0.4}, 1),  # altered by the microphone
+        (0.5, 12, {"Silence": 0.4, "Knock": 0.2}, 0),
+        (0.1, 12, {"Silence": 0.4}, 0),  # not alike
+        (0.5, 40, {"Silence": 0.4}, 0),  # too far apart
+    ],
+)
+def test_the_rhythm_of_two_claps(second, gap, scores, expected):
+    sound = [*[0.01] * 20, 0.6, *[0.01] * gap, second, *[0.01] * 40]
+    assert _count(sound, scores, twice=True)[0] == expected
+    assert _count(sound, scores)[0] == expected
+
+
+def test_talking_has_no_clap_rhythm():
+    words = [0.3, 0.4, 0.3, 0.35, 0.3, 0.02, 0.02, 0.02] * 6
+    assert _count([*_QUIET * 2, *words, *_QUIET], {}, twice=True)[0] == 0
+    typing = [0.3, 0.01, 0.01, 0.01, 0.01] * 6
+    assert _count([*_QUIET * 2, *typing, *_QUIET], {}, twice=True)[0] == 0
+
+
+def test_claps_while_typing_are_ignored(monkeypatch):
+    from types import SimpleNamespace
+
+    api = SimpleNamespace(GetTickCount=lambda: 5000, GetLastInputInfo=lambda: 4800)
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    assert clap._hands_are_busy()
+    api.GetLastInputInfo = lambda: 1000
+    assert not clap._hands_are_busy()

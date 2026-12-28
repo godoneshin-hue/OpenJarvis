@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 # How sure detection must be to leave the first configured language. Whisper
 # takes many short Korean clips for Japanese or English, but rarely this surely.
 _OTHER_LANGUAGE_MIN_PROBABILITY = 0.75
+# More than anyone says in the 20 s of a request; unclear sound can go on forever.
+_QUICK_MAX_TOKENS = 200
 
 
 def _reuse_last_encoding(model: WhisperModel) -> WhisperModel:
@@ -152,11 +154,14 @@ class FasterWhisperBackend(SpeechBackend):
         language: Optional[str] = None,
         hotwords: Optional[str] = None,
         vad_filter: bool = False,
+        quick: bool = False,
     ) -> TranscriptionResult:
         """Transcribe audio bytes using Faster-Whisper.
 
         *language* may list several codes, most used first: ``"ko,en,ja"``.
-        *vad_filter* removes what is not speech; *hotwords* imply it.
+        *vad_filter* removes what is not speech; *hotwords* imply it. With *quick*,
+        unclear speech is not transcribed up to five more times, which makes it take
+        several times as long.
         """
         languages = [code.strip() for code in (language or "").split(",")]
         languages = [code for code in languages if code]
@@ -177,6 +182,9 @@ class FasterWhisperBackend(SpeechBackend):
                     kwargs: dict = {}
                     if languages:
                         kwargs["language"] = _pick_language(model, tmp.name, languages)
+                    if quick:
+                        kwargs["temperature"] = 0.0
+                        kwargs["max_new_tokens"] = _QUICK_MAX_TOKENS
                     if vad_filter:
                         kwargs["vad_filter"] = True
                     # Older Faster-Whisper releases lack this keyword.

@@ -350,3 +350,18 @@ def test_the_same_audio_is_encoded_once():
     assert model.encode(np.zeros((80, 10))) is first
     assert model.encode(np.ones((80, 10))) is not first
     assert encode.call_count == 2
+
+
+def test_quick_does_not_transcribe_unclear_speech_again():
+    calls = []
+
+    def transcribe(path, **options):
+        calls.append(options)
+        return iter([]), MagicMock(language="ko", language_probability=1.0, duration=1)
+
+    backend = FasterWhisperBackend()
+    backend._model = MagicMock(transcribe=transcribe)
+    backend.transcribe(b"audio", quick=True)
+    backend.transcribe(b"audio")
+    assert calls[0]["temperature"] == 0.0 and calls[0]["max_new_tokens"] > 100
+    assert calls[1] == {}

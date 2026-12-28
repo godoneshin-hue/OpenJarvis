@@ -263,7 +263,7 @@ def test_wake_word_transcription_hints_at_the_word():
     backend.transcribe.return_value = SimpleNamespace(text=" hey ")
     assert _voice_chat.transcribe_wake_word(backend, b"wav", "hey") == "hey"
     backend.transcribe.assert_called_once_with(
-        b"wav", format="wav", language="en", hotwords="hey"
+        b"wav", format="wav", language="en", hotwords="hey", quick=True
     )
 
 
@@ -580,7 +580,8 @@ def test_computer_has_to_be_recognized_without_the_hint_too(
     if plain is None:
         assert len(asked) == 1, "nothing to confirm"
     else:
-        assert asked[1] == {"format": "wav", "language": language, "vad_filter": True}
+        confirming = {"format": "wav", "vad_filter": True, "quick": True}
+        assert asked[1] == {**confirming, "language": language}
 
 
 def test_a_lone_word_the_hint_does_not_find_does_not_wake(monkeypatch, chime):

@@ -438,7 +438,7 @@ def transcribe_wake_word(
 
     language = "en" if wake_word.isascii() else None
     result = backend.transcribe(
-        audio, format="wav", language=language, hotwords=wake_word
+        audio, format="wav", language=language, hotwords=wake_word, quick=True
     )
     text = result.text.strip()
     request = match_wake_word(text, wake_word, anywhere=True)
@@ -451,6 +451,7 @@ def transcribe_wake_word(
         format="wav",
         language=main if request else language or main,
         vad_filter=True,
+        quick=True,
     ).text.strip()
     confirmed = match_wake_word(plain, wake_word, anywhere=True) is not None
     return text if confirmed else plain
@@ -480,7 +481,7 @@ def read_wake_input(
                 backend, audio, wake_word, session.get_stt_language()
             )
         result = backend.transcribe(
-            audio, format="wav", language=session.get_stt_language()
+            audio, format="wav", language=session.get_stt_language(), quick=True
         )
         return result.text.strip()
 

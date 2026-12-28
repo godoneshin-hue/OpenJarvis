@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,82 @@ def test_a_resting_hand_holds_the_pointer_still():
     shaking = [_hand(300 + (-1) ** i * 2, 200) for i in range(60)]
     places = [p.x for p in _feed(HandMouse(), shaking)][30:]
     assert max(places) - min(places) < 0.004
+
+
+def test_a_slow_hand_is_more_precise_and_a_fast_one_goes_all_the_way():
+    # 30 pixels are 30 / 384 of the screen.
+    slow = _feed(HandMouse(), [_hand(300 + i / 3, 200) for i in range(91)])
+    assert 0.3 < (slow[-1].x - slow[0].x) / (30 / 384) < 0.7
+    fast = _feed(HandMouse(), [_hand(200 + min(i, 8) * 25, 200) for i in range(40)])
+    assert fast[-1].x - fast[0].x == pytest.approx(200 / 384, abs=0.02)
+
+
+def test_a_slow_hand_still_reaches_the_edges():
+    pointers = _feed(HandMouse(), [_hand(320 + i, 200 + i / 1.6) for i in range(300)])
+    assert (pointers[-1].x, pointers[-1].y) == (1, 1)
+    pointers = _feed(HandMouse(), [_hand(320 - i, 200 - i / 1.6) for i in range(300)])
+    assert (pointers[-1].x, pointers[-1].y) == (0, 0)
+
+
+def test_the_pointer_does_not_jump_after_a_pinch():
+    mouse = HandMouse()
+    _feed(mouse, [_hand(300, 200)] * 10)
+    held = _feed(mouse, [_hand(300 + i, 200, 0.1) for i in range(15)], 1.0)[-1]
+    after = _feed(mouse, [_hand(315, 200, 0.8)] * 3, 1.5)
+    assert all(p.x == pytest.approx(held.x, abs=0.01) for p in after)
+
+
+def test_the_pointer_glides_and_leaves_the_real_mouse_alone(monkeypatch):
+    moves = []
+    monkeypatch.setattr(hand_mouse, "_move", lambda x, y: moves.append((x, y)))
+    cursor = hand_mouse._Cursor()
+    cursor.glide()
+    cursor.aim((100, 100))
+    cursor.aim((200, 100))
+    for _ in range(20):
+        cursor.glide()
+    assert moves[0] == (100, 100) and moves[-1] == (200, 100)
+    assert moves == sorted(moves) and 4 < len(moves) < 12
+    count = len(moves)
+    cursor.aim((201, 100))  # a resting hand
+    cursor.glide()
+    assert len(moves) == count
+    cursor.aim((201, 100), at_once=True)
+    assert moves[-1] == (201, 100)
+
+
+def test_only_the_newest_picture_is_used(monkeypatch):
+    released = []
+
+    class Camera:
+        count = 0
+
+        def read(self):
+            time.sleep(0.002)
+            self.count += 1
+            return True, self.count
+
+        def release(self):
+            released.append(True)
+
+    monkeypatch.setattr(hand_mouse, "_open_camera", Camera)
+    monkeypatch.setattr(hand_mouse, "_SPEED_PICTURES", 0)
+    camera = hand_mouse._Camera()
+    first, _ = camera.picture(5)
+    time.sleep(0.1)
+    second, _ = camera.picture(5)
+    assert second > first + 1
+    camera.close()
+    assert released
+
+
+def test_a_camera_that_does_not_open_is_reported(monkeypatch):
+    def fail():
+        raise RuntimeError("in use")
+
+    monkeypatch.setattr(hand_mouse, "_open_camera", fail)
+    with pytest.raises(RuntimeError, match="in use"):
+        hand_mouse._Camera().picture(5)
 
 
 @pytest.mark.parametrize(

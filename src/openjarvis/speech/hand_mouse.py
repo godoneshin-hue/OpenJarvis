@@ -12,7 +12,9 @@ import hashlib
 import logging
 import math
 import sys
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -45,6 +47,8 @@ _FINGERS = (  # a color for each, as in OpenPose; blue, green, red
 _REACH = (0.2, 0.15, 0.8, 0.7)
 # Distance of thumb and index finger, relative to the size of the palm.
 _PINCH_NEAR = 0.5  # the pointer holds still, since pinching moves the fingertip
+_PINCH_FAR = 0.6  # it moves again
+_PINCH_BEGINS_SECONDS = 0.1  # before that, the fingertip already moves
 _PINCH_CLOSED = 0.25
 _PINCH_OPEN = 0.4
 _PINCH_FRAMES = 2  # one alone may be a misreading
@@ -52,9 +56,21 @@ _PINCH_FRAMES = 2  # one alone may be a misreading
 # 0.25, and of pinches 0.62 to 0.78.
 _FOLDED = 0.4
 
+# A slow hand moves the pointer less than its own way, to hit small things, and a
+# fast one all of it. Distances are shares of the screen's width.
+_FULL_SPEED = 0.4  # per second
+_SLOWEST_SHARE = 0.4
+_LARGEST_OFFSET = 0.06  # between the hand and the pointer, as a result
+_OFFSET_RECOVERY = 3.0  # share of it that ends per distance of a fast hand
+_SCREEN_SHAPE = 9 / 16
+
+_GLIDE_SECONDS = 0.008  # between the steps in which the pointer moves on
+_GLIDE_SHARE = 0.6  # of the rest of its way
+
 _CAMERA_SIZE = (1280, 720)
 _FAST_CAMERA_SIZE = (640, 480)  # for cameras that are slow at the size above
 _SPEED_PICTURES = 30
+_REPORT_PICTURES = 150
 _SLOW_SECONDS = 0.06  # for each picture
 _WINDOW = "Hand (Esc: camera off)"
 _WINDOW_SIZE = (400, 225)
@@ -76,7 +92,7 @@ DESKTOP_CLASSES = ("Progman", "WorkerW")
 class _Smooth:
     """One Euro filter: steady while the hand rests, quick while it moves."""
 
-    def __init__(self, cutoff: float = 1.2, speed_weight: float = 6.0) -> None:
+    def __init__(self, cutoff: float = 2.0, speed_weight: float = 25.0) -> None:
         self._cutoff, self._weight = cutoff, speed_weight
         self._value: Optional[float] = None
         self._speed = 0.0
@@ -115,7 +131,11 @@ class HandMouse:
     def lost(self) -> None:
         """Start over, because no hand is in view."""
         self._smooth = _Smooth(), _Smooth()
-        self._place: Optional[tuple[float, float]] = None
+        self._hand: Optional[tuple[float, float]] = None
+        self._offset = (0.0, 0.0)  # from the hand to the pointer
+        self._place = (0.0, 0.0)
+        self._places: deque[tuple[float, float, float]] = deque(maxlen=30)
+        self._held = False
         self._time = 0.0
         self._closed_frames = 0
         # A hand that comes into view with closed fingers must not click.
@@ -136,17 +156,16 @@ class HandMouse:
         pinch = distance(_THUMB_TIP, _INDEX_TIP) / palm
         # In a fist the thumb is near the index finger, too.
         fist = distance(_INDEX_KNUCKLE, _INDEX_TIP) / palm < _FOLDED
-        if self._place is None or (pinch > _PINCH_NEAR and not fist):
-            left, top, right, bottom = _REACH
-            x, y = points[_INDEX_TIP]
-            x = (x / size[0] - left) / (right - left)
-            y = (y / size[1] - top) / (bottom - top)
-            seconds = max(now - self._time, 0.001)
-            self._place = (
-                self._smooth[0](min(max(x, 0.0), 1.0), seconds),
-                self._smooth[1](min(max(y, 0.0), 1.0), seconds),
-            )
+        left, top, right, bottom = _REACH
+        x, y = points[_INDEX_TIP]
+        seconds = max(now - self._time, 0.001)
         self._time = now
+        self._follow(
+            self._smooth[0]((x / size[0] - left) / (right - left), seconds),
+            self._smooth[1]((y / size[1] - top) / (bottom - top), seconds),
+            seconds,
+            hold=fist or pinch < (_PINCH_FAR if self._held else _PINCH_NEAR),
+        )
 
         click = False
         closed = pinch < _PINCH_CLOSED and not fist
@@ -155,7 +174,66 @@ class HandMouse:
             self._pinched = pinch < _PINCH_OPEN or fist
         elif self._closed_frames >= _PINCH_FRAMES:
             self._pinched = click = True
-        return Pointer(*self._place, pinched=closed, click=click)
+        x, y = (min(max(value, 0.0), 1.0) for value in self._place)
+        return Pointer(x, y, pinched=closed, click=click)
+
+    def _follow(self, x: float, y: float, seconds: float, *, hold: bool) -> None:
+        """Move the pointer for a hand at *x*, *y*, unless it has to *hold* still."""
+        first = self._hand is None
+        last_x, last_y = self._hand or (x, y)
+        self._hand = x, y
+        if hold and not first:
+            if not self._held:  # back to where the hand pointed before the pinch
+                begin = self._time - _PINCH_BEGINS_SECONDS
+                earlier = [place for when, *place in self._places if when <= begin]
+                self._place = tuple(earlier[-1]) if earlier else self._place
+            self._held = True
+            return
+        if self._held:  # go on from there, without a jump
+            self._offset = self._place[0] - x, self._place[1] - y
+            self._held = False
+        else:
+            step = x - last_x, (y - last_y) * _SCREEN_SHAPE
+            way = math.hypot(*step)
+            share = min(max(way / seconds / _FULL_SPEED, _SLOWEST_SHARE), 1.0)
+            keep = max(1 - _OFFSET_RECOVERY * way, 0.0) if share == 1.0 else 1.0
+            across, down = self._offset[0] * keep, self._offset[1] * keep
+            # Less and less behind the hand, so that the speed never jumps.
+            behind = -(across * step[0] + down * _SCREEN_SHAPE * step[1])
+            behind /= max(way, 1e-9) * _LARGEST_OFFSET
+            lag = (1 - share) * min(max(1 - behind, 0.0), 1.0)
+            self._offset = across - (x - last_x) * lag, down - (y - last_y) * lag
+        self._place = x + self._offset[0], y + self._offset[1]
+        self._places.append((self._time, *self._place))
+
+
+class _Cursor:
+    """Move the mouse pointer smoothly between the pictures of the camera."""
+
+    def __init__(self) -> None:
+        self.lost()
+
+    def lost(self) -> None:
+        self._at: Optional[tuple[float, float]] = None
+        self._target: Optional[tuple[int, int]] = None
+
+    def aim(self, place: tuple[int, int], *, at_once: bool = False) -> None:
+        # A resting hand leaves the real mouse alone.
+        if at_once or self._target is None or math.dist(place, self._target) >= 2:
+            self._target = place
+            if at_once or self._at is None:
+                self._at = place
+                _move(*place)
+            else:
+                self.glide()
+
+    def glide(self) -> None:
+        """Go the next part of the way; to be called again and again."""
+        if self._at == self._target or self._at is None or self._target is None:
+            return
+        x, y = (a + _GLIDE_SHARE * (b - a) for a, b in zip(self._at, self._target))
+        self._at = (x, y) if math.dist((x, y), self._target) > 1 else self._target
+        _move(round(self._at[0]), round(self._at[1]))
 
 
 def _downloaded(file: Path, url: str, sha256: str) -> bytes:
@@ -242,6 +320,71 @@ def _open_camera() -> Any:
             return camera
         camera.release()
     raise RuntimeError("카메라를 열 수 없어요. 다른 앱이 쓰고 있거나 꺼져 있어요.")
+
+
+class _Camera:
+    """The camera, read in a thread, so that only the newest picture is used."""
+
+    def __init__(self) -> None:
+        self._news = threading.Condition()
+        self._picture: Any = None
+        self._time = 0.0
+        self._error: Optional[Exception] = None
+        self._closing = False
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        camera = None
+        try:
+            camera = _open_camera()
+            pictures, last = 0, time.monotonic()
+            while not self._closing:
+                good, picture = camera.read()
+                now = time.monotonic()
+                if not good:
+                    if now - last > _NO_PICTURE_SECONDS:
+                        raise RuntimeError("카메라에서 화면이 안 와요.")
+                    time.sleep(0.05)
+                    continue
+                last = now
+                with self._news:
+                    self._picture, self._time = picture, now
+                    self._news.notify()
+                pictures += 1
+                if pictures == 1:
+                    first = now
+                elif pictures == _SPEED_PICTURES:
+                    if (now - first) / (pictures - 1) > _SLOW_SECONDS:
+                        logger.warning("Slow camera; using smaller pictures")
+                        _set_size(camera, _FAST_CAMERA_SIZE)
+        except Exception as exc:
+            with self._news:
+                self._error = exc
+                self._news.notify()
+        finally:
+            if camera is not None:
+                camera.release()
+
+    def _has_news(self) -> bool:
+        return self._picture is not None or self._error is not None
+
+    def picture(self, seconds: float) -> Optional[tuple[Any, float]]:
+        """Return a new picture and its time, or None if none comes in *seconds*."""
+        with self._news:
+            self._news.wait_for(
+                lambda: self._picture is not None or self._error, seconds
+            )
+            if self._picture is None:
+                if self._error is not None:
+                    raise self._error
+                return None
+            picture, self._picture = self._picture, None
+            return picture, self._time
+
+    def close(self) -> None:
+        self._closing = True
+        self._thread.join(timeout=5)
 
 
 def draw_hand(
@@ -366,6 +509,17 @@ class _View:
         cv2.imshow(_WINDOW, fitted)
 
 
+def _speed(times: Sequence[tuple[float, float]], size: tuple[int, int]) -> str:
+    """Describe how fast the hand is followed, for the log."""
+    between = sorted(b[0] - a[0] for a, b in zip(times, times[1:]))
+    used = sorted(delay for _, delay in times)
+    return (
+        f"Hand: {size[0]}x{size[1]}, a picture every "
+        f"{1000 * between[len(between) // 2]:.0f} ms, used after "
+        f"{1000 * used[len(used) // 2]:.0f} ms"
+    )
+
+
 def run(parent: Optional[int] = None, *, full: bool = False) -> None:
     """Follow the hand until the window is closed or no hand is seen for a while.
 
@@ -379,94 +533,100 @@ def run(parent: Optional[int] = None, *, full: bool = False) -> None:
 
     from openjarvis.speech import clap
 
-    options = vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_buffer=_model()),
-        running_mode=vision.RunningMode.VIDEO,
-        num_hands=2,
-        min_hand_detection_confidence=0.6,
-        min_tracking_confidence=0.6,
-    )
+    model = _model()
+    trackers: dict[int, Any] = {}
+
+    def tracker(number: int) -> Any:
+        """Return what finds up to *number* hands."""
+        if number not in trackers:
+            options = vision.HandLandmarkerOptions(
+                base_options=BaseOptions(model_asset_buffer=model),
+                running_mode=vision.RunningMode.VIDEO,
+                num_hands=number,
+                min_hand_detection_confidence=0.6,
+                min_tracking_confidence=0.6,
+            )
+            trackers[number] = vision.HandLandmarker.create_from_options(options)
+        return trackers[number]
+
     owner = psutil.Process(parent) if parent else None
     width, height = _screen_size()
-    mouse = HandMouse()
-    claps = None
-    camera = _open_camera()
+    mouse, cursor = HandMouse(), _Cursor()
+    claps = view = wrist = None
+    camera = _Camera()
     try:
         claps = clap.listen(sound_model)
-        with vision.HandLandmarker.create_from_options(options) as landmarker:
-            view = _View((width, height))
-            started = last_hand = last_picture = time.monotonic()
-            last_stamp, shown, wrist = -1, None, None
-            pictures = 0
-            while owner is None or owner.is_running():
-                good, picture = camera.read()
-                now = time.monotonic()
-                if not good:
-                    if now - last_picture > _NO_PICTURE_SECONDS:
-                        raise RuntimeError("카메라에서 화면이 안 와요.")
-                    time.sleep(0.05)
-                    continue
-                pictures += 1
-                if pictures == 1:
-                    first_picture = now
-                elif pictures == _SPEED_PICTURES:
-                    if (now - first_picture) / (pictures - 1) > _SLOW_SECONDS:
-                        logger.warning("Slow camera; using smaller pictures")
-                        _set_size(camera, _FAST_CAMERA_SIZE)
-                last_picture = now
-                picture = cv2.flip(picture, 1)
-                size = picture.shape[1], picture.shape[0]
-                image = mediapipe.Image(
-                    image_format=mediapipe.ImageFormat.SRGB,
-                    data=cv2.cvtColor(picture, cv2.COLOR_BGR2RGB),
-                )
-                last_stamp = max(last_stamp + 1, int((now - started) * 1000))
-                found = landmarker.detect_for_video(image, last_stamp).hand_landmarks
-                hands = [
-                    [(p.x * size[0], p.y * size[1]) for p in hand] for hand in found
-                ]
-                if hands:
-                    last_hand = now
-                    leader = leading_hand([hand[_WRIST] for hand in hands], wrist)
-                    wrist = hands[leader][_WRIST]
-                    pointer = mouse.update(hands[leader], now, size)
+        tracker(1)  # get ready while the camera starts
+        started = last_hand = time.monotonic()
+        last_stamp = -1
+        times: list[tuple[float, float]] = []  # of each picture, and until it is used
+        while owner is None or owner.is_running():
+            news = camera.picture(_GLIDE_SECONDS)
+            if news is None:
+                cursor.glide()
+                continue
+            picture, now = news
+            if view is None:
+                view = _View((width, height))
+                last_hand = now
+                grow = full
+            picture = cv2.flip(picture, 1)
+            size = picture.shape[1], picture.shape[0]
+            image = mediapipe.Image(
+                image_format=mediapipe.ImageFormat.SRGB,
+                data=cv2.cvtColor(picture, cv2.COLOR_BGR2RGB),
+            )
+            last_stamp = max(last_stamp + 1, int((now - started) * 1000))
+            # Looking for a second hand takes longer than following the first.
+            finder = tracker(2 if view.full else 1)
+            found = finder.detect_for_video(image, last_stamp).hand_landmarks
+            hands = [[(p.x * size[0], p.y * size[1]) for p in hand] for hand in found]
+            if hands:
+                last_hand = now
+                leader = leading_hand([hand[_WRIST] for hand in hands], wrist)
+                wrist = hands[leader][_WRIST]
+                pointer = mouse.update(hands[leader], now, size)
+                # Nothing can be clicked under the full window.
+                if not view.full:
                     place = (
                         round(pointer.x * (width - 1)),
                         round(pointer.y * (height - 1)),
                     )
-                    # Nothing can be clicked under the full window. A resting hand
-                    # leaves the real mouse alone.
-                    if not view.full:
-                        moved = shown is None or math.dist(place, shown) >= 2
-                        if moved or pointer.click:
-                            _move(*place)
-                            shown = place
-                        if pointer.click:
-                            _click(*place)
-                    for number, hand in enumerate(hands):
-                        draw_hand(
-                            picture,
-                            hand,
-                            number == leader and pointer.pinched,
-                            [p.z for p in found[number]],
-                        )
-                elif now - last_hand > _MISSED_SECONDS:
-                    mouse.lost()
-                    shown = wrist = None
-                    if now - last_hand > _NO_HAND_SECONDS:
-                        return
-                view.show(picture)
-                clapped = claps is not None and claps.clapped()
-                if clapped or (full and pictures == 1):
-                    view.toggle(picture)
-                if cv2.waitKey(1) & 0xFF == _ESC:
+                    cursor.aim(place, at_once=pointer.click)
+                    if pointer.click:
+                        _click(*place)
+                for number, hand in enumerate(hands):
+                    draw_hand(
+                        picture,
+                        hand,
+                        number == leader and pointer.pinched,
+                        [p.z for p in found[number]],
+                    )
+                times.append((now, time.monotonic() - now))
+                if len(times) == _REPORT_PICTURES:
+                    print(_speed(times, size), flush=True)
+            elif now - last_hand > _MISSED_SECONDS:
+                mouse.lost()
+                cursor.lost()
+                wrist = None
+                if now - last_hand > _NO_HAND_SECONDS:
                     return
-                if cv2.getWindowProperty(_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
-                    return
+            view.show(picture)
+            if (claps is not None and claps.clapped()) or grow:
+                grow = False
+                cursor.lost()
+                view.toggle(picture)
+            # Unlike waitKey, this does not wait, which takes up to 16 ms on Windows.
+            if cv2.pollKey() & 0xFF == _ESC:
+                return
+            if cv2.getWindowProperty(_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                return
     finally:
-        camera.release()
+        camera.close()
         if claps is not None:
             claps.close()
+        for tracker in trackers.values():
+            tracker.close()
         cv2.destroyAllWindows()
 
 

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,7 @@ _PICTURE_TITLES = {
     "listening": "when you call it and it listens",
     "thinking": "while it thinks",
     "speaking": "while it speaks",
+    "confused": "when it did not understand",
 }
 
 
@@ -349,7 +351,13 @@ def _pick_picture(title: str) -> str:
 
 @listen.command()
 @click.option("--off", is_flag=True, help="Forget the pictures.")
-def pictures(off: bool) -> None:
+@click.option(
+    "--zip",
+    "archive",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Take idle.png, listening.png, and so on from this file.",
+)
+def pictures(off: bool, archive: Path | None) -> None:
     """Choose wallpapers that show what the assistant is doing (Windows)."""
     from openjarvis.speech import character
 
@@ -360,6 +368,15 @@ def pictures(off: bool) -> None:
             character.forget(state)
         character.restore()
         click.echo("Your own wallpaper is back.")
+        return
+    if archive is not None:
+        try:
+            names = character.choose_from_zip(archive)
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            raise click.ClickException(str(exc)) from None
+        if not names:
+            raise click.ClickException("No picture in it is named after a state.")
+        click.echo(f"Saved {len(names)} picture(s): {', '.join(names)}")
         return
     click.echo("Choose a picture in each window. Cancel to skip one.")
     chosen = 0

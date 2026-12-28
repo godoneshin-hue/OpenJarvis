@@ -1,6 +1,7 @@
 """Desktop wallpaper that shows what the hands-free assistant is doing (Windows).
 
-The user picks a picture for each state. The change is not saved in the user's
+The user picks a picture for each state. One with a transparent background is
+drawn on the user's own wallpaper. The change is not saved in the user's
 profile, and the wallpaper they had before comes back when listening stops.
 """
 
@@ -12,8 +13,10 @@ import logging
 import queue
 import shutil
 import sys
+import tempfile
 import threading
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
@@ -27,6 +30,7 @@ STATES = {
     "listening": ("listening", "idle"),
     "thinking": ("thinking", "listening", "idle"),
     "speaking": ("speaking", "listening", "idle"),
+    "confused": ("confused", "speaking", "listening", "idle"),
 }
 
 _DIRECTORY = DEFAULT_CONFIG_DIR / "character"
@@ -35,6 +39,10 @@ _SPI_SETDESKWALLPAPER = 0x0014
 _SPI_GETDESKWALLPAPER = 0x0073
 _SPIF_SENDCHANGE = 0x0002  # without SPIF_UPDATEINIFILE, so it is not saved
 _MAX_PATH = 260
+_COLOR_DESKTOP = 1
+_CURRENT_SETTINGS = -1
+_MAX_PICTURE_BYTES = 50_000_000
+_CHARACTER_HEIGHT = 0.85  # of the screen
 
 _wanted: Optional[queue.SimpleQueue[str]] = None
 
@@ -59,6 +67,21 @@ def _set_wallpaper(path: str) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def _screen_size() -> tuple[int, int]:
+    import win32api
+
+    # Unlike GetSystemMetrics, this is not scaled for high resolution screens.
+    mode = win32api.EnumDisplaySettings(None, _CURRENT_SETTINGS)
+    return mode.PelsWidth, mode.PelsHeight
+
+
+def _desktop_color() -> tuple[int, int, int]:
+    import ctypes
+
+    color = ctypes.WinDLL("user32").GetSysColor(_COLOR_DESKTOP)
+    return color & 0xFF, color >> 8 & 0xFF, color >> 16 & 0xFF
+
+
 def _chosen(name: str) -> Optional[Path]:
     for suffix in PICTURE_TYPES:
         path = _DIRECTORY / f"{name}{suffix}"
@@ -79,6 +102,24 @@ def choose(state: str, picture: Path) -> None:
     copy.replace(_DIRECTORY / f"{state}{suffix}")
 
 
+def choose_from_zip(archive: Path) -> list[str]:
+    """Use the pictures in *archive* that are named after a state."""
+    chosen = []
+    with zipfile.ZipFile(archive) as files, tempfile.TemporaryDirectory() as folder:
+        for item in files.infolist():
+            name = PurePosixPath(item.filename)
+            suffix = name.suffix.lower()
+            if name.stem not in STATES or suffix not in PICTURE_TYPES:
+                continue
+            if item.file_size > _MAX_PICTURE_BYTES:
+                raise ValueError(f"Too large: {name.name}")
+            picture = Path(folder) / f"{name.stem}{suffix}"
+            picture.write_bytes(files.read(item))
+            choose(name.stem, picture)
+            chosen.append(name.stem)
+    return chosen
+
+
 def forget(state: str) -> None:
     """Remove the copy that is used for *state*."""
     while (path := _chosen(state)) is not None:
@@ -93,7 +134,8 @@ def _original() -> str:
         pass
     path = _get_wallpaper()
     if path and Path(path).parent == _DIRECTORY:
-        path = ""  # one of ours, left over from a crash
+        if Path(path).stem != "original":
+            path = ""  # one of ours, left over from a crash
     elif path and Path(path).is_file() and not Path(path).suffix:
         # Windows' own working copy, which the next change overwrites.
         copy = _DIRECTORY / "original.jpg"
@@ -103,8 +145,38 @@ def _original() -> str:
     return path
 
 
+def _draw(picture: Path, original: str) -> Path:
+    """Return *picture*, drawn on the *original* wallpaper if it is a cutout."""
+    from PIL import Image, ImageOps
+
+    with Image.open(picture) as image:
+        if not image.has_transparency_data:
+            return picture
+        cutout = image.convert("RGBA")
+    size = _screen_size()
+    if original and Path(original).is_file():
+        with Image.open(original) as image:
+            desktop = ImageOps.fit(image.convert("RGB"), size)
+    else:
+        desktop = Image.new("RGB", size, _desktop_color())
+    cutout = ImageOps.contain(cutout, (size[0], int(size[1] * _CHARACTER_HEIGHT)))
+    place = (size[0] - cutout.width) // 2, size[1] - cutout.height
+    desktop.paste(cutout, place, cutout)
+    drawn = _DIRECTORY / f"{picture.stem}-drawn.jpg"
+    desktop.save(drawn, quality=95, subsampling=0)
+    return drawn
+
+
 def _work(wanted: queue.SimpleQueue[str]) -> None:
     shown = None
+    drawn: dict[tuple, Path] = {}
+    try:
+        current = _get_wallpaper()
+        if not current or Path(current).parent != _DIRECTORY:
+            # Left over from a listener that could not clean up, before a reboot.
+            _ORIGINAL_FILE.unlink(missing_ok=True)
+    except Exception:
+        logger.warning("Could not read the wallpaper", exc_info=True)
     while True:
         state = wanted.get()
         while not wanted.empty():  # only the latest state matters
@@ -114,11 +186,16 @@ def _work(wanted: queue.SimpleQueue[str]) -> None:
                 shown = None
                 continue
             original = _original()
+            # All of them the first time, so that later changes are instant.
+            for picture in filter(None, map(_chosen, STATES)):
+                key = picture, picture.stat().st_mtime_ns
+                if key not in drawn:
+                    drawn[key] = _draw(picture, original)
             picture = next(filter(None, map(_chosen, STATES[state])), None)
-            path = str(picture) if picture else original
-            if path != shown:
-                _set_wallpaper(path)
-                shown = path
+            key = (picture, picture.stat().st_mtime_ns) if picture else (original,)
+            if key != shown:
+                _set_wallpaper(str(drawn[key]) if picture else original)
+                shown = key
         except Exception:
             logger.warning("Could not change the wallpaper", exc_info=True)
 
@@ -153,4 +230,13 @@ def restore() -> None:
         logger.warning("Could not restore the wallpaper", exc_info=True)
 
 
-__all__ = ["PICTURE_TYPES", "STATES", "choose", "forget", "restore", "show", "start"]
+__all__ = [
+    "PICTURE_TYPES",
+    "STATES",
+    "choose",
+    "choose_from_zip",
+    "forget",
+    "restore",
+    "show",
+    "start",
+]

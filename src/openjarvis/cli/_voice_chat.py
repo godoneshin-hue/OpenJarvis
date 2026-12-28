@@ -464,7 +464,8 @@ def read_wake_input(
 
     def ask_again() -> None:
         language = (session.get_stt_language() or "en").split(",")[0].strip()
-        speak(_ASK_AGAIN.get(language, _ASK_AGAIN["en"]), console, session)
+        question = _ASK_AGAIN.get(language, _ASK_AGAIN["en"])
+        speak(question, console, session, state="confused")
         character.show("listening")
 
     if not awake:
@@ -544,8 +545,16 @@ def confirm_by_voice(question: str, console: Any, session: VoiceSession) -> bool
         return False
 
 
-def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:
+def speak(
+    text: str,
+    console: Any,
+    session: VoiceSession | None = None,
+    *,
+    state: str = "speaking",
+) -> bool:
     """Synthesize and play text, reusing a healthy backend for the session.
+
+    *state* is what the desktop character shows meanwhile.
 
     Returns True when the user pressed Space to cut the reply off.
     """
@@ -554,7 +563,7 @@ def speak(text: str, console: Any, session: VoiceSession | None = None) -> bool:
 
     if session is not None:
         session.finish_acknowledging()
-    character.show("speaking")
+    character.show(state)
     with space_interrupt() as interrupt:
         _speak(text, console, session, interrupt)
         return interrupt.is_set()

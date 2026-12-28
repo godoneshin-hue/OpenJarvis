@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import sys
 import time
+import zipfile
 from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
+from PIL import Image
 
 from openjarvis.cli import listen_cmd
 from openjarvis.speech import character
@@ -24,6 +26,8 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_get_wallpaper", lambda: shown[-1])
     monkeypatch.setattr(character, "_set_wallpaper", shown.append)
     monkeypatch.setattr(character, "_wanted", None)
+    monkeypatch.setattr(character, "_screen_size", lambda: (160, 90))
+    monkeypatch.setattr(character, "_desktop_color", lambda: (0, 0, 255))
     monkeypatch.setattr(character.atexit, "register", lambda function: None)
     windows = SimpleNamespace(platform="win32")
     monkeypatch.setattr(character, "sys", windows)
@@ -34,7 +38,7 @@ def desktop(tmp_path, monkeypatch):
 def _choose(tmp_path, *states):
     for state in states:
         picture = tmp_path / f"my {state}.PNG"
-        picture.write_bytes(state.encode())
+        Image.new("RGB", (2, 2)).save(picture)
         character.choose(state, picture)
 
 
@@ -91,7 +95,7 @@ def test_choosing_again_replaces_a_picture_of_another_type(desktop, tmp_path):
 def test_pictures_command(desktop, tmp_path, monkeypatch):
     picture = tmp_path / "캐릭터.png"
     picture.write_bytes(b"hello")
-    picks = iter(["", str(picture), "", ""])
+    picks = iter(["", str(picture), "", "", ""])
     monkeypatch.setattr(listen_cmd, "_pick_picture", lambda title: next(picks))
     result = CliRunner().invoke(listen_cmd.listen, ["pictures"])
     assert result.exit_code == 0, result.output
@@ -120,3 +124,49 @@ def test_file_dialog(monkeypatch, cancelled):
     monkeypatch.setitem(sys.modules, "win32gui", gui)
     expected = "" if cancelled else "C:\\그림.png"
     assert listen_cmd._pick_picture("1/4") == expected
+
+
+@pytest.mark.parametrize("wallpaper", [(0, 255, 0), None])
+def test_cutout_is_drawn_on_the_users_wallpaper(desktop, tmp_path, wallpaper):
+    if wallpaper:
+        Image.new("RGB", (400, 400), wallpaper).save(tmp_path / "mine.jpg")
+    else:
+        desktop.append("")  # a plain color
+    cutout = tmp_path / "cutout.png"
+    image = Image.new("RGBA", (100, 100), (255, 0, 0, 255))
+    image.paste((0, 0, 0, 0), (0, 0, 100, 50))
+    image.save(cutout)
+    character.choose("listening", cutout)
+    character.start()
+    name = _show(desktop, "listening", len(desktop) + 1)
+    assert name == "listening-drawn.jpg"
+    with Image.open(desktop[-1]) as shown:
+        assert shown.size == (160, 90)
+        below, above, corner = (
+            shown.getpixel(place) for place in ((80, 85), (80, 25), (2, 2))
+        )
+    assert below[0] > 240
+    for pixel in (above, corner):
+        assert pixel[1 if wallpaper else 2] > 240 and pixel[0] < 15
+
+
+def test_saved_copy_of_the_original_is_not_taken_for_one_of_ours(desktop, tmp_path):
+    _choose(tmp_path, "idle")
+    copy = character._DIRECTORY / "original.jpg"
+    copy.write_bytes(b"theme picture")
+    desktop.append(str(copy))
+    assert character._original() == str(copy)
+
+
+def test_pictures_from_a_zip(desktop, tmp_path):
+    archive = tmp_path / "character.zip"
+    with zipfile.ZipFile(archive, "w") as files:
+        files.writestr("idle.png", b"a")
+        files.writestr("folder/confused.png", b"b")
+        files.writestr("../../evil.png", b"c")
+        files.writestr("readme.txt", b"d")
+    result = CliRunner().invoke(listen_cmd.listen, ["pictures", "--zip", str(archive)])
+    assert result.exit_code == 0, result.output
+    assert "idle, confused" in result.output
+    names = {path.name for path in character._DIRECTORY.iterdir()}
+    assert names == {"idle.png", "confused.png"}

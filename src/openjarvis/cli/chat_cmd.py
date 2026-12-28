@@ -666,7 +666,9 @@ def chat(
             console.print(f"\n[red]Error: {escape(str(exc))}[/red]\n")
             if wake_word:
                 assert voice_session is not None
-                interrupted = speak(failure_reply(user_input), console, voice_session)
+                interrupted = speak(
+                    failure_reply(user_input), console, voice_session, state="confused"
+                )
 
 
 __all__ = ["chat"]

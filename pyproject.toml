@@ -134,6 +134,12 @@ desktop = [
     # Lists Microsoft Store apps (tools/desktop.py).
     "pywin32>=306; sys_platform == 'win32'",
 ]
+# Hand pointer (speech/hand_mouse.py). Exactly this version: later ones send usage
+# statistics to Google, with no way to turn that off.
+hand = [
+    "mediapipe==0.10.32; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+]
 # Local neural TTS. Kokoro pulls spacy/misaki for G2P; espeak-ng must also be
 # present on PATH (brew install espeak-ng) for out-of-dictionary words.
 voice = [

@@ -1236,6 +1236,13 @@ with a transparent background are drawn on your own wallpaper, as large as a des
 listening, or your own wallpaper, which comes back when listening stops.
 `jarvis listen pictures --off` removes them.
 
+A click on such a cutout turns the camera on, and another click turns it off. Your hand
+then moves the mouse pointer: point with the index finger, and touch it with the thumb
+to click. A window shows the camera and the points of your hand; closing it, pressing
+Esc, or a minute without a hand turns the camera off. Pictures are not saved or sent.
+This needs `uv sync --inexact --extra hand` once; `jarvis listen hand` does the same
+without the character.
+
 If it does not react, run `jarvis listen test` to see what the microphone picks up
 and how each "computer" is understood. A longer wake word is recognized more reliably.
 

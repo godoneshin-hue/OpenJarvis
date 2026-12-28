@@ -1,0 +1,132 @@
+"""The hand pointer: movement, pinch clicks, and turning the camera on and off."""
+
+from __future__ import annotations
+
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+
+from openjarvis.speech import character, hand_mouse
+from openjarvis.speech.hand_mouse import HandMouse
+
+
+def _hand(x, y, gap=1.0, fist=False):
+    """A hand whose index finger is at *x*, *y*; *gap* is relative to the palm."""
+    points = [(x, y + 150.0)] * 21
+    points[5] = (x, y + 50)  # the palm is 100 long
+    points[8] = (x, y + (40 if fist else 0))
+    points[4] = (x + gap * 100, points[8][1])
+    return points
+
+
+def _feed(mouse, hands, start=0.0):
+    return [mouse.update(hand, start + i / 30) for i, hand in enumerate(hands)]
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "place"),
+    [(128, 72, (0, 0)), (512, 336, (1, 1)), (0, 0, (0, 0)), (320, 204, (0.5, 0.5))],
+)
+def test_pointing_reaches_the_whole_screen(x, y, place):
+    pointer = _feed(HandMouse(), [_hand(x, y)] * 10)[-1]
+    assert (pointer.x, pointer.y) == pytest.approx(place, abs=0.01)
+
+
+def test_a_pinch_clicks_once_where_the_hand_pointed():
+    mouse = HandMouse()
+    before = _feed(mouse, [_hand(300, 200)] * 10)[-1]
+    # The fingertip moves down while the fingers close.
+    pinch = [_hand(300, 215, 0.4), _hand(300, 230, 0.2), *[_hand(300, 230, 0.1)] * 20]
+    pointers = _feed(mouse, pinch, 1.0)
+    assert [p.click for p in pointers].count(True) == 1
+    assert all((p.x, p.y) == (before.x, before.y) for p in pointers)
+    # Not fully open yet, so this is still the same pinch.
+    again = [_hand(300, 230, 0.3)] * 3 + [_hand(300, 230, 0.1)] * 5
+    assert not any(p.click for p in _feed(mouse, again, 2.0))
+    again = [_hand(300, 230, 0.8)] * 3 + [_hand(300, 230, 0.1)] * 5
+    assert sum(p.click for p in _feed(mouse, again, 3.0)) == 1
+
+
+def test_what_must_not_click():
+    closed = [_hand(300, 200, 0.1)] * 10
+    assert not any(p.click for p in _feed(HandMouse(), closed)), "came in closed"
+    mouse = HandMouse()
+    one_frame = [_hand(300, 200)] * 5 + [_hand(300, 200, 0.1)] + [_hand(300, 200)] * 5
+    assert not any(p.click for p in _feed(mouse, one_frame))
+    fist = [_hand(300, 200, 0.1, fist=True)] * 10
+    assert not any(p.click for p in _feed(mouse, fist, 1.0))
+    mouse.lost()
+    assert not any(p.click for p in _feed(mouse, closed, 2.0))
+
+
+def test_a_resting_hand_holds_the_pointer_still():
+    shaking = [_hand(300 + (-1) ** i * 2, 200) for i in range(60)]
+    places = [p.x for p in _feed(HandMouse(), shaking)][30:]
+    assert max(places) - min(places) < 0.004
+
+
+@pytest.mark.parametrize(
+    ("classes", "clicks"),
+    [
+        (("SysListView32", "Progman"), 2),
+        (("DirectUIHWND", "CabinetWClass"), 2),
+        (("Shell_TrayWnd", "Shell_TrayWnd"), 1),
+        (("Chrome_RenderWidgetHostHWND", "Chrome_WidgetWin_1"), 1),
+    ],
+)
+def test_icons_are_opened_and_buttons_are_clicked(monkeypatch, classes, clicks):
+    events = []
+    api = SimpleNamespace(mouse_event=lambda *event: events.append(event[0]))
+    monkeypatch.setitem(hand_mouse.sys.modules, "win32api", api)
+    monkeypatch.setattr(hand_mouse, "root_class_at", lambda x, y: classes)
+    hand_mouse._click(1, 2)
+    assert events == [2, 4] * clicks
+
+
+def test_only_the_expected_model_is_used(monkeypatch, tmp_path):
+    import httpx
+
+    def get(*args, **kwargs):
+        return SimpleNamespace(
+            raise_for_status=lambda: SimpleNamespace(content=b"model")
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(hand_mouse, "_MODEL_FILE", tmp_path / "new" / "hand.task")
+    with pytest.raises(RuntimeError):
+        hand_mouse._model()
+    assert not hand_mouse._MODEL_FILE.exists()
+    monkeypatch.setattr(
+        hand_mouse, "_MODEL_SHA256", hashlib.sha256(b"model").hexdigest()
+    )
+    assert hand_mouse._model() == b"model"
+    monkeypatch.setattr(httpx, "get", None)  # not downloaded again
+    assert hand_mouse._model() == b"model"
+
+
+@pytest.mark.parametrize(
+    ("place", "window", "expected"),
+    [
+        ((95, 90), "WorkerW", True),
+        ((95, 90), "Chrome_WidgetWin_1", False),
+        ((50, 50), "Progman", False),
+    ],
+)
+def test_a_click_must_be_on_the_visible_character(monkeypatch, place, window, expected):
+    monkeypatch.setattr(character, "_spot", (90, 80, 100, 100))
+    monkeypatch.setattr(hand_mouse, "root_class_at", lambda x, y: ("", window))
+    assert character._is_on_character(*place) == expected
+
+
+def test_the_character_turns_the_camera_on_and_off(monkeypatch, tmp_path):
+    monkeypatch.setattr(character, "DEFAULT_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(character, "_camera", None)
+    sleeper = [hand_mouse.sys.executable, "-c", "import time; time.sleep(60)"]
+    monkeypatch.setattr(hand_mouse, "command", lambda parent: sleeper)
+    character.toggle_camera()
+    process = character._camera
+    assert process.poll() is None
+    character.toggle_camera()
+    assert process.wait(timeout=5) is not None
+    assert character._camera is None

@@ -15,8 +15,8 @@ from PIL import Image
 from openjarvis.cli import listen_cmd
 from openjarvis.speech import character
 
-# Size, corner above the taskbar, scaling.
-_SCREEN = (1000, 900), (1000, 840), 2.0
+# Size, corner above the taskbar, scaling, pixels for each unit of the mouse.
+_SCREEN = (1000, 900), (1000, 840), 2.0, 2.0
 
 
 @pytest.fixture
@@ -32,6 +32,9 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_wanted", None)
     monkeypatch.setattr(character, "_screen", lambda: _SCREEN)
     monkeypatch.setattr(character, "_desktop_color", lambda: (0, 0, 255))
+    monkeypatch.setattr(character, "_clicked_at", lambda: None)
+    monkeypatch.setattr(character, "_spot", None)
+    monkeypatch.setattr(character, "_camera", None)
     monkeypatch.setattr(character.atexit, "register", lambda function: None)
     windows = SimpleNamespace(platform="win32")
     monkeypatch.setattr(character, "sys", windows)

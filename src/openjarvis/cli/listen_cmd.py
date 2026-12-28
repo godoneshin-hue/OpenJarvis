@@ -315,6 +315,28 @@ def stop() -> None:
     console.print("[green]Stopped listening.[/green]")
 
 
+@listen.command()
+def hand() -> None:
+    """Use your hand as the mouse, in front of the camera (Windows).
+
+    Point with the index finger; touch it with the thumb to click. Clicking the
+    character on the desktop does the same while the assistant is listening.
+    """
+    from openjarvis.speech import hand_mouse
+
+    if sys.platform != "win32":
+        raise click.ClickException("The hand pointer only works on Windows.")
+    click.echo("Camera on. Press Esc in its window to turn it off.")
+    try:
+        hand_mouse.run()
+    except ImportError as exc:
+        raise click.ClickException(
+            f"{exc}. Install it with: uv sync --inexact --extra hand"
+        ) from None
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 _PICTURE_TITLES = {
     "idle": "while it waits to be called",
     "listening": "when you call it and it listens",

@@ -4,6 +4,8 @@ The user picks a picture for each state. One with a transparent background is
 drawn on the user's own wallpaper, as large as a desktop icon. The change is not
 saved in the user's profile, and the wallpaper they had before comes back when
 listening stops.
+
+A click on such a character turns the camera on or off, to use a hand as the mouse.
 """
 
 from __future__ import annotations
@@ -13,11 +15,14 @@ import hashlib
 import io
 import json
 import logging
+import os
 import queue
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Optional
@@ -52,7 +57,15 @@ _CHARACTER_HEIGHT = 100
 _CHARACTER_MARGIN = 24
 _SAME_PICTURE = 2  # mean difference of gray levels
 
+_CLICK_POLL_SECONDS = 0.02
+# Starting the camera takes a moment, in which people tend to click again.
+_CLICK_PAUSE_SECONDS = 3.0
+_VK_LBUTTON = 0x01
+
 _wanted: Optional[queue.SimpleQueue[str]] = None
+# Where the character stands, in the units of the mouse position.
+_spot: Optional[tuple[float, float, float, float]] = None
+_camera: Optional[subprocess.Popen] = None
 
 
 def _get_wallpaper() -> str:
@@ -75,8 +88,11 @@ def _set_wallpaper(path: str) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def _screen() -> tuple[tuple[int, int], tuple[int, int], float]:
-    """Return the size, the corner above the taskbar, and the scaling."""
+def _screen() -> tuple[tuple[int, int], tuple[int, int], float, float]:
+    """Return the size, the corner above the taskbar, and the scaling, in pixels.
+
+    The last number is how many pixels one unit of the mouse position is.
+    """
     import win32api
     import win32gui
     import win32print
@@ -93,7 +109,7 @@ def _screen() -> tuple[tuple[int, int], tuple[int, int], float]:
         scaling = win32print.GetDeviceCaps(context, _LOGPIXELSY) / 96
     finally:
         win32gui.ReleaseDC(0, context)
-    return size, corner, scaling * ratio
+    return size, corner, scaling * ratio, ratio
 
 
 def _desktop_color() -> tuple[int, int, int]:
@@ -174,7 +190,8 @@ def _draw(picture: Path, original: str) -> Path:
         if not image.has_transparency_data:
             return picture
         cutout = image.convert("RGBA")
-    size, corner, scaling = _screen()
+    global _spot
+    size, corner, scaling, ratio = _screen()
     if original and Path(original).is_file():
         with Image.open(original) as image:
             desktop = ImageOps.fit(image.convert("RGB"), size)
@@ -184,6 +201,8 @@ def _draw(picture: Path, original: str) -> Path:
     margin = round(_CHARACTER_MARGIN * scaling)
     place = corner[0] - cutout.width - margin, corner[1] - cutout.height
     desktop.paste(cutout, place, cutout)
+    right, bottom = place[0] + cutout.width, place[1] + cutout.height
+    _spot = place[0] / ratio, place[1] / ratio, right / ratio, bottom / ratio
     content = io.BytesIO()
     desktop.save(content, "JPEG", quality=95, subsampling=0)
     # A new name each time, since Windows may keep showing an old file's content.
@@ -254,6 +273,75 @@ def _work(wanted: queue.SimpleQueue[str]) -> None:
             logger.warning("Could not change the wallpaper", exc_info=True)
 
 
+def _clicked_at() -> Optional[tuple[int, int]]:
+    """Return where the mouse is, if its left button was pressed just now."""
+    import ctypes
+
+    import win32api
+
+    # Any bit: down now, or a tap that is already over since the last call.
+    if not ctypes.WinDLL("user32").GetAsyncKeyState(_VK_LBUTTON):
+        return None
+    return win32api.GetCursorPos()
+
+
+def _is_on_character(x: int, y: int) -> bool:
+    from openjarvis.speech.hand_mouse import DESKTOP_CLASSES, root_class_at
+
+    if _spot is None:
+        return False
+    left, top, right, bottom = _spot
+    if not (left <= x < right and top <= y < bottom):
+        return False
+    return root_class_at(x, y)[1] in DESKTOP_CLASSES  # not covered by a window
+
+
+def toggle_camera() -> None:
+    """Turn the hand pointer on, or off if it is on."""
+    global _camera
+    import psutil
+
+    from openjarvis.speech import hand_mouse
+
+    if _camera is not None and _camera.poll() is None:
+        # On Windows the interpreter of a virtual environment is a child of this.
+        try:
+            for child in psutil.Process(_camera.pid).children(recursive=True):
+                child.kill()
+        except psutil.Error:
+            pass
+        _camera.kill()
+        _camera = None
+        return
+    with open(DEFAULT_CONFIG_DIR / "camera.log", "w", encoding="utf-8") as log:
+        _camera = subprocess.Popen(
+            hand_mouse.command(os.getpid()),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+
+def _watch_clicks() -> None:
+    ignore_until = 0.0
+    while True:
+        time.sleep(_CLICK_POLL_SECONDS)
+        try:
+            place = _clicked_at()
+            if (
+                place is not None
+                and time.monotonic() >= ignore_until
+                and _is_on_character(*place)
+            ):
+                ignore_until = time.monotonic() + _CLICK_PAUSE_SECONDS
+                toggle_camera()
+        except Exception:
+            logger.warning("Could not react to a click", exc_info=True)
+            time.sleep(1)
+
+
 def start() -> None:
     """Let :func:`show` change the wallpaper from now on."""
     global _wanted
@@ -264,6 +352,7 @@ def start() -> None:
     threading.Thread(
         target=_work, args=(_wanted,), name="character", daemon=True
     ).start()
+    threading.Thread(target=_watch_clicks, name="character-click", daemon=True).start()
     atexit.register(restore)
 
 
@@ -293,4 +382,5 @@ __all__ = [
     "restore",
     "show",
     "start",
+    "toggle_camera",
 ]

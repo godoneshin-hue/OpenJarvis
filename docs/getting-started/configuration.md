@@ -1209,7 +1209,7 @@ closed. Say `computer`, wait for the tone, and speak, or say it in one go:
 "computer, what time is it". Without the word, it does nothing
 with what it hears, and neither shows nor saves it. It replies in the language you used. As long as the
 terminal is open, it shows the conversation; `jarvis listen watch` shows it again
-later. Change the word with `--wake-word`. Use `jarvis listen status` and
+later. Both show the clicks of the hand pointer, too, with the name of the program. Change the word with `--wake-word`. Use `jarvis listen status` and
 `jarvis listen stop` to check on it and to release the microphone.
 
 On Windows, `jarvis listen autostart` starts it whenever you sign in, with the options

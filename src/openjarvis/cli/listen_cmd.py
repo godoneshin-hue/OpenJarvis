@@ -23,6 +23,43 @@ from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 
 _STATE_FILE = DEFAULT_CONFIG_DIR / "listener.json"
 _LOG_FILE = DEFAULT_CONFIG_DIR / "listener.log"
+_CAMERA_LOG_FILE = DEFAULT_CONFIG_DIR / "camera.log"
+# How to show what the hand in front of the camera does; first the hand itself.
+_HAND_WORDS = {
+    "ko": {
+        "hand": "손",
+        "click": "클릭",
+        "double-click": "두 번 클릭",
+        "drag": "끌어서 옮기기",
+        "on": "카메라 켜짐",
+        "full": "카메라 크게 보기",
+        "small": "카메라 작게 보기",
+        "off": "카메라 꺼짐",
+        "desktop": "바탕화면",
+        "camera": "카메라 창",
+        "explorer": "탐색기/작업 표시줄",
+    },
+    "ja": {
+        "hand": "手",
+        "click": "クリック",
+        "double-click": "ダブルクリック",
+        "drag": "ドラッグ",
+        "on": "カメラ オン",
+        "full": "カメラ 全画面",
+        "small": "カメラ 小さい画面",
+        "off": "カメラ オフ",
+        "desktop": "デスクトップ",
+        "camera": "カメラの画面",
+        "explorer": "エクスプローラー",
+    },
+    "en": {
+        "on": "camera on",
+        "full": "camera, whole screen",
+        "small": "camera, small window",
+        "off": "camera off",
+        "camera": "camera window",
+    },
+}
 _OPTIONS_FILE = DEFAULT_CONFIG_DIR / "listener_options.json"
 _STARTING_FILE = DEFAULT_CONFIG_DIR / "listener_starting.json"
 _LISTENER_ENV = "OPENJARVIS_LISTENER"
@@ -271,13 +308,53 @@ def _follow(*, from_start: bool) -> None:
         _show_conversation(from_start=from_start)
 
 
+class _HandActions:
+    """What the hand in front of the camera does from now on, from its log."""
+
+    def __init__(self) -> None:
+        language = (load_config().speech.language or "en").split(",")[0].strip()
+        self._words = _HAND_WORDS.get(language, _HAND_WORDS["en"])
+        self._place = self._size()
+
+    @staticmethod
+    def _size() -> int:
+        try:
+            return _CAMERA_LOG_FILE.stat().st_size
+        except OSError:  # there is no camera
+            return 0
+
+    def news(self) -> str:
+        """Return a line for each new action."""
+        from openjarvis.speech.hand_mouse import ACTION
+
+        size = self._size()
+        if size < self._place:
+            self._place = 0  # the camera's process started again
+        if size == self._place:
+            return ""
+        with open(_CAMERA_LOG_FILE, "rb") as log:
+            log.seek(self._place)
+            new = log.read()
+        new = new[: new.rfind(b"\n") + 1]  # the last line may not be complete
+        self._place += len(new)
+        shown = ""
+        for line in new.decode("utf-8", errors="replace").splitlines():
+            if not line.startswith(ACTION):
+                continue
+            action, _, where = line.removeprefix(ACTION).strip().partition(" ")
+            words = [self._words.get(word, word) for word in (action, where) if word]
+            shown += f"[{self._words.get('hand', 'hand')}] {': '.join(words)}\n"
+        return shown
+
+
 def _show_conversation(*, from_start: bool) -> None:
-    """Print what the listener logs until it stops or Ctrl+C is pressed."""
+    """Print the conversation and what the hand does, until it stops or Ctrl+C."""
     listener = _running()
     if listener is None:
         click.echo("Not listening.")
         return
     decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+    hand, line_ended = _HandActions(), True
     try:
         with open(_LOG_FILE, "rb") as log:
             if not from_start:
@@ -285,10 +362,15 @@ def _show_conversation(*, from_start: bool) -> None:
             while True:
                 alive = listener.is_running()  # before reading, to miss nothing
                 text = decode(log.read())
+                if actions := hand.news():
+                    # After the conversation, but not within one of its lines.
+                    ended = text.endswith("\n") if text else line_ended
+                    text += actions if ended else f"\n{actions}"
                 # Replies may quote web pages, so no terminal control codes.
                 shown = "".join(c for c in text if c in "\n\t" or c.isprintable())
                 if shown:
                     click.echo(shown, nl=False)
+                    line_ended = shown.endswith("\n")
                 if not alive:
                     click.echo("Stopped listening.")
                     return
@@ -299,7 +381,7 @@ def _show_conversation(*, from_start: bool) -> None:
 
 @listen.command()
 def watch() -> None:
-    """Show what you say and the replies, as they happen."""
+    """Show what you say, the replies, and what your hand clicks, as it happens."""
     _show_conversation(from_start=True)
 
 

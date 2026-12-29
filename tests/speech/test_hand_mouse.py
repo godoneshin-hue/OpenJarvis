@@ -222,6 +222,8 @@ def button(monkeypatch):
     monkeypatch.setitem(sys.modules, "win32gui", gui)
     monkeypatch.setattr(hand_mouse, "_classes_at", lambda x, y: desk.classes)
     monkeypatch.setattr(hand_mouse, "_own_window_at", lambda x, y: desk.own)
+    monkeypatch.setattr(hand_mouse, "_process_at", lambda x, y: 5)
+    monkeypatch.setattr(hand_mouse, "_program", lambda process: "chrome")
     desk.button = hand_mouse._Button()
     return desk
 
@@ -242,6 +244,38 @@ def test_icons_are_opened_and_buttons_are_clicked(button, classes, clicks):
     button.button.release()
     button.button.release(lost=True)
     assert button.events == [2, 4] * clicks
+
+
+def test_what_the_hand_does_is_logged(button, capsys):
+    def pinch(*, drag=False, lost=False):
+        button.button.press(1, 2)
+        if drag:
+            button.button.drag(50, 60)
+        button.button.release(lost=lost)
+
+    pinch()
+    pinch(drag=True)
+    pinch(lost=True)  # neither a click nor a drag
+    button.classes = ("SysListView32", "Progman")
+    pinch()
+    button.own = 7, 100, 200
+    pinch()
+    done = ["click chrome", "drag chrome", "double-click desktop", "click camera"]
+    assert capsys.readouterr().out.splitlines() == [
+        f"{hand_mouse.ACTION} {action}" for action in done
+    ]
+
+
+def test_a_program_without_a_name_does_not_end_the_tracking(monkeypatch):
+    import psutil
+
+    def refuse(process):
+        raise OSError("Invalid parameter")
+
+    assert hand_mouse._program(os.getpid()) == psutil.Process().name()
+    assert hand_mouse._program(0) == ""
+    monkeypatch.setattr(psutil, "Process", refuse)
+    assert hand_mouse._program(5) == ""
 
 
 def test_a_long_pinch_still_opens_an_icon(button, monkeypatch):

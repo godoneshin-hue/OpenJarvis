@@ -103,6 +103,10 @@ _STARTING = "카메라 켜는 중…"
 _STARTING_FONT = "malgun.ttf"
 _CLICK_SECONDS = 0.3  # how long a click is shown
 
+# Starts the lines of the log that tell what the hand did.
+ACTION = "Hand action:"
+_DESKTOP, _CAMERA_WINDOW = "desktop", "camera"
+
 # Messages from the voice assistant: a kind and the length of the content.
 _MESSAGE = struct.Struct("<cI")
 TOGGLE, SOUND = b"t", b"s"
@@ -414,6 +418,32 @@ def _classes_at(x: int, y: int) -> tuple[str, str]:
         return "", ""
 
 
+def _tell(action: str, where: str = "") -> None:
+    """Log what the hand did, for `jarvis listen watch`."""
+    print(ACTION, action, where, flush=True)
+
+
+def _process_at(x: int, y: int) -> int:
+    import win32gui
+    import win32process
+
+    try:
+        window = win32gui.WindowFromPoint((x, y))
+        return win32process.GetWindowThreadProcessId(window)[1]
+    except win32gui.error:
+        return 0
+
+
+def _program(process: int) -> str:
+    """Return a program's name. Not the window's title, which can be private."""
+    import psutil
+
+    try:
+        return psutil.Process(process).name().removesuffix(".exe") if process else ""
+    except (psutil.Error, OSError):  # the click counts, not its name
+        return ""
+
+
 class _Button:
     """The left mouse button, held down as long as the fingers touch."""
 
@@ -435,6 +465,8 @@ class _Button:
         self._own = _own_window_at(x, y)
         if self._own is None:
             win32api.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0)
+        self._on_desktop = window in _DESKTOP_CLASSES
+        self._process = _process_at(x, y)  # a click may close the window
 
     def drag(self, x: int, y: int) -> None:
         self._dragged = True
@@ -467,6 +499,15 @@ class _Button:
         for _ in range(clicks):
             win32api.mouse_event(_MOUSEEVENTF_LEFTDOWN, 0, 0)
             win32api.mouse_event(_MOUSEEVENTF_LEFTUP, 0, 0)
+        if self._own is not None:
+            where = _CAMERA_WINDOW
+        else:
+            where = _DESKTOP if self._on_desktop else _program(self._process)
+        if self._dragged:
+            _tell("drag", where)
+        elif click:
+            twice = self._own is None and self._opens_twice
+            _tell("double-click" if twice else "click", where)
 
 
 def _own_window_at(x: int, y: int) -> Optional[tuple[int, int, int]]:
@@ -801,6 +842,7 @@ class HandCamera:
             if full:
                 view.toggle(self._starting)
             character_window.bring_to_front()  # the camera window may cover it
+            _tell("full" if full else "on")
             last_hand = None
             while not ended():
                 news = camera.picture(_GLIDE_SECONDS)
@@ -864,6 +906,7 @@ class HandCamera:
                     cursor.lost()
                     button.release(lost=True)
                     view.toggle(picture)
+                    _tell("full" if view.full else "small")
                     character_window.bring_to_front()
                 if self._closed():
                     return
@@ -872,6 +915,7 @@ class HandCamera:
             camera.close()
             cv2.destroyAllWindows()
             cv2.pollKey()
+            _tell("off")
 
     @staticmethod
     def _closed() -> bool:
@@ -1025,6 +1069,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "ACTION",
     "SOUND",
     "TOGGLE",
     "HandCamera",

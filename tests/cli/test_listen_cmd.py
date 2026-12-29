@@ -31,6 +31,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(listen_cmd, "DEFAULT_CONFIG_DIR", tmp_path)
     monkeypatch.setattr(listen_cmd, "_STATE_FILE", tmp_path / "listener.json")
     monkeypatch.setattr(listen_cmd, "_LOG_FILE", tmp_path / "listener.log")
+    monkeypatch.setattr(listen_cmd, "_CAMERA_LOG_FILE", tmp_path / "camera.log")
     monkeypatch.setattr(listen_cmd, "_OPTIONS_FILE", tmp_path / "options.json")
     monkeypatch.setattr(listen_cmd, "_STARTING_FILE", tmp_path / "starting.json")
     return tmp_path / "listener.json"
@@ -357,3 +358,41 @@ def test_watch_shows_the_conversation_until_the_listener_stops(state, monkeypatc
     monkeypatch.setattr(listen_cmd.time, "sleep", sleep)
     output = CliRunner().invoke(listen, ["watch"]).output
     assert output == "You (voice): 안녕]0;x\nComputer: 네\nStopped listening.\n"
+
+
+def test_watch_shows_what_the_hand_does(state, monkeypatch, config):
+    from openjarvis.speech.hand_mouse import ACTION
+
+    config.speech.language = "ko,en"
+    camera = listen_cmd._CAMERA_LOG_FILE
+    camera.write_text(f"Ready.\n{ACTION} click before\n")
+    listen_cmd._LOG_FILE.write_bytes("You (voice): 안".encode())
+    steps = iter(
+        [
+            ("a", f"{ACTION} on \nHand: 640x480\n{ACTION} click chr"),
+            ("a", f"ome\n{ACTION} double-click desktop\n"),
+            ("w", f"{ACTION} off \n"),  # the process started again
+        ]
+    )
+    alive = iter([True, True, True, False])
+
+    class Listener:
+        def is_running(self):
+            return next(alive)
+
+    def sleep(seconds):
+        mode, text = next(steps)
+        with open(camera, mode) as file:
+            file.write(text)
+
+    monkeypatch.setattr(listen_cmd, "_running", Listener)
+    monkeypatch.setattr(listen_cmd.time, "sleep", sleep)
+    output = CliRunner().invoke(listen, ["watch"]).output
+    assert output.splitlines() == [
+        "You (voice): 안",
+        "[손] 카메라 켜짐",
+        "[손] 클릭: chrome",
+        "[손] 두 번 클릭: 바탕화면",
+        "[손] 카메라 꺼짐",
+        "Stopped listening.",
+    ]

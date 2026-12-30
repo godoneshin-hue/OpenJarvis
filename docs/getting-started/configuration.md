@@ -1250,7 +1250,7 @@ it is waiting, listening, thinking, speaking, or did not understand you. PNG cut
 with a transparent background are shown as large as a desktop icon, above other
 windows; drag the character to where you want it. It comes to the front when you call or clap. Other pictures become the wallpaper.
 Your own comes back when listening stops. Skipped ones use the picture for listening.
-`jarvis listen pictures --off` removes them.
+`jarvis listen pictures --hide` hides them until `--show`, and `--off` removes them.
 
 A click on the character turns the camera on, and another click turns it off. Two claps
 open it in full size; `jarvis listen clap` shows how the microphone hears them. Your hand

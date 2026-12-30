@@ -45,6 +45,8 @@ STATES = {
 _DIRECTORY = DEFAULT_CONFIG_DIR / "character"
 _ORIGINAL_FILE = _DIRECTORY / "original.json"
 _PLACE_FILE = _DIRECTORY / "place.json"
+_HIDDEN_FILE = _DIRECTORY / "hidden"  # exists while the user wants no pictures
+_HIDDEN_CHECK_SECONDS = 0.5
 _SPI_SETDESKWALLPAPER = 0x0014
 _SPI_GETDESKWALLPAPER = 0x0073
 _SPIF_SENDCHANGE = 0x0002  # without SPIF_UPDATEINIFILE, so it is not saved
@@ -67,7 +69,7 @@ _GREETINGS = {
     },
 }
 
-_wanted: Optional[queue.SimpleQueue[str]] = None
+_wanted: Optional[queue.SimpleQueue[Optional[str]]] = None
 _camera: Optional[_CameraProcess] = None
 
 
@@ -133,6 +135,22 @@ def forget(state: str) -> None:
     """Remove the copy that is used for *state*."""
     while (path := _chosen(state)) is not None:
         path.unlink()
+
+
+def hide(hidden: bool = True) -> None:
+    """Show no pictures, or show them again; also in a running listener."""
+    if hidden:
+        _DIRECTORY.mkdir(parents=True, exist_ok=True)
+        _HIDDEN_FILE.touch()
+    else:
+        _HIDDEN_FILE.unlink(missing_ok=True)
+
+
+def _picture(state: str) -> Optional[Path]:
+    """Return what to show for *state*, if anything."""
+    if _HIDDEN_FILE.exists():
+        return None
+    return next(filter(None, map(_chosen, STATES[state])), None)
 
 
 def _original() -> str:
@@ -206,7 +224,7 @@ def starting() -> Iterator[None]:
 
     window = None
     try:
-        picture = next(filter(None, map(_chosen, STATES["thinking"])), None)
+        picture = _picture("thinking")
         if sys.platform == "win32" and picture is not None and _is_cutout(picture):
             window = character_window.CharacterWindow(
                 _PLACE_FILE, character_window.greet, greeting("starting")
@@ -222,7 +240,8 @@ def starting() -> Iterator[None]:
             window.close()
 
 
-def _work(wanted: queue.SimpleQueue[str]) -> None:
+def _work(wanted: queue.SimpleQueue[Optional[str]]) -> None:
+    """Show each state that is *wanted*, until None is."""
     from openjarvis.speech.character_window import CharacterWindow
 
     shown = None
@@ -236,12 +255,20 @@ def _work(wanted: queue.SimpleQueue[str]) -> None:
         _ORIGINAL_FILE.unlink(missing_ok=True)
     except Exception:
         logger.warning("Could not read the wallpaper", exc_info=True)
+    state, hidden = "", False
     while True:
-        state = wanted.get()
+        try:
+            state = wanted.get(timeout=_HIDDEN_CHECK_SECONDS)
+        except queue.Empty:
+            if not state or hidden == _HIDDEN_FILE.exists():
+                continue
         while not wanted.empty():  # only the latest state matters
             state = wanted.get()
+        if state is None:
+            return
         try:
-            picture = next(filter(None, map(_chosen, STATES[state])), None)
+            hidden = _HIDDEN_FILE.exists()
+            picture = _picture(state)
             cutout = picture is not None and _is_cutout(picture)
             if cutout and window is None:
                 window = CharacterWindow(_PLACE_FILE, toggle_camera, greeting("ready"))
@@ -356,6 +383,7 @@ __all__ = [
     "choose_from_zip",
     "forget",
     "greeting",
+    "hide",
     "restore",
     "show",
     "start",

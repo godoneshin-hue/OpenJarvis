@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 import zipfile
 from types import SimpleNamespace
@@ -33,6 +34,8 @@ def desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(character, "_set_wallpaper", shown.append)
     monkeypatch.setattr(character, "_wanted", None)
     monkeypatch.setattr(character, "_PLACE_FILE", directory / "place.json")
+    monkeypatch.setattr(character, "_HIDDEN_FILE", directory / "hidden")
+    monkeypatch.setattr(character, "_HIDDEN_CHECK_SECONDS", 0.01)
     monkeypatch.setattr(character, "_camera", None)
     monkeypatch.setattr(character, "_CameraProcess", _NoCamera)
     monkeypatch.setattr(voice_io.Microphone, "on_audio", lambda self, data: None)
@@ -40,7 +43,13 @@ def desktop(tmp_path, monkeypatch):
     windows = SimpleNamespace(platform="win32")
     monkeypatch.setattr(character, "sys", windows)
     monkeypatch.setattr(listen_cmd, "sys", windows)
-    return shown
+    before = set(threading.enumerate())
+    yield shown
+    if character._wanted is not None:
+        character._wanted.put(None)
+        for thread in set(threading.enumerate()) - before:
+            if thread.name == "character":
+                thread.join(5)
 
 
 def _choose(tmp_path, *states):
@@ -159,6 +168,44 @@ def test_a_cutout_is_shown_in_a_window_and_the_wallpaper_stays(
     assert _show(desktop, "speaking", 2) == "speaking.png"
     assert _show(desktop, "idle", 3) == "mine.jpg"
     assert pictures[3:] == [None, "idle.png"]
+
+
+def test_the_character_can_be_hidden_and_shown_again(desktop, tmp_path, monkeypatch):
+    pictures = []
+
+    class Window:
+        def __init__(self, place_file, on_click, greeting):
+            pass
+
+        def show(self, picture):
+            pictures.append(picture and picture.name)
+
+    def pictures_become(expected):
+        deadline = time.monotonic() + 5
+        while pictures != expected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        assert pictures == expected
+
+    def run(option):
+        result = CliRunner().invoke(listen_cmd.listen, ["pictures", option])
+        assert result.exit_code == 0, result.output
+
+    monkeypatch.setattr(character_window, "CharacterWindow", Window)
+    cutout = tmp_path / "cutout.png"
+    Image.new("RGBA", (10, 10), (255, 0, 0, 128)).save(cutout)
+    character.choose("idle", cutout)
+    character.start()
+    character.show("idle")
+    pictures_become(["idle.png"])
+    run("--hide")  # at once, not only when it is called
+    pictures_become(["idle.png", None])
+    character.show("listening")
+    pictures_become(["idle.png", None, None])
+    with character.starting():
+        pictures_become(["idle.png", None, None])
+    run("--show")
+    pictures_become(["idle.png", None, None, "idle.png"])
 
 
 def test_the_character_is_there_while_the_listener_starts(

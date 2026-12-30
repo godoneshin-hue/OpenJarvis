@@ -649,17 +649,31 @@ def _pick_picture(title: str) -> str:
 @listen.command()
 @click.option("--off", is_flag=True, help="Forget the pictures.")
 @click.option(
+    "--hide/--show",
+    "hidden",
+    default=None,
+    help="Keep the pictures but do not show them, or show them again.",
+)
+@click.option(
     "--zip",
     "archive",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Take idle.png, listening.png, and so on from this file.",
 )
-def pictures(off: bool, archive: Path | None) -> None:
+def pictures(off: bool, hidden: bool | None, archive: Path | None) -> None:
     """Choose wallpapers that show what the assistant is doing (Windows)."""
     from openjarvis.speech import character
 
     if sys.platform != "win32":
         raise click.ClickException("This works on Windows only.")
+    if hidden is not None:
+        character.hide(hidden)
+        click.echo(
+            "Hidden. It still listens. To undo: jarvis listen pictures --show"
+            if hidden
+            else "The pictures show while it is listening."
+        )
+        return
     if off:
         for state in character.STATES:
             character.forget(state)
